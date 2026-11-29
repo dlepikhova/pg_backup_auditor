@@ -6,6 +6,8 @@ The binary is taken from PG_BACKUP_AUDITOR, or ./pg_backup_auditor in
 the repository root when the variable is not set.
 """
 
+import hashlib
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -84,5 +86,134 @@ def probackup_catalog(tmp_path):
                 "".join(f"{k} = {v}\n" for k, v in fields.items())
             )
         return root
+
+    return build
+
+
+def lsn_segment(lsn, timeline=1):
+    """WAL file name of the 16 MB segment holding lsn ("X/X")."""
+    hi, lo = (int(part, 16) for part in lsn.split("/"))
+    return f"{timeline:08X}{hi:08X}{lo >> 24:08X}"
+
+
+@pytest.fixture
+def pgbackrest_repo(tmp_path):
+    """
+    Build a plain pgBackRest repository: backup/<stanza>/backup.info,
+    backup/<stanza>/<label>/backup.manifest (+ .copy) and pg_data/ with
+    PG_VERSION and a zero-filled global/pg_control, and an
+    empty archive/<stanza>/ (the adapter requires archive/ to exist).
+
+    stanzas maps a stanza name to backups: dicts with "label", "type"
+    (full / diff / incr), "start-lsn", "stop-lsn" and optional "prior",
+    "timeline", "timestamp-start", "timestamp-stop", "db-version".
+    """
+
+    def build(stanzas, root_name="repo"):
+        root = tmp_path / root_name
+        for stanza, backups in stanzas.items():
+            stanza_dir = root / "backup" / stanza
+            stanza_dir.mkdir(parents=True)
+            (root / "archive" / stanza).mkdir(parents=True)
+            current = []
+            for spec in backups:
+                timeline = spec.get("timeline", 1)
+                start = spec.get("timestamp-start", 1790848800)  # 2026-10-01 10:00 UTC
+                stop = spec.get("timestamp-stop", start + 300)
+                archive_start = lsn_segment(spec["start-lsn"], timeline)
+                archive_stop = lsn_segment(spec["stop-lsn"], timeline)
+                info = {
+                    "backup-type": spec["type"],
+                    "backup-timestamp-start": start,
+                    "backup-timestamp-stop": stop,
+                    "backup-lsn-start": spec["start-lsn"],
+                    "backup-lsn-stop": spec["stop-lsn"],
+                    "backup-archive-start": archive_start,
+                    "backup-archive-stop": archive_stop,
+                }
+                if spec.get("prior"):
+                    info["backup-prior"] = spec["prior"]
+                current.append(f"{spec['label']}={json.dumps(info, separators=(',', ':'))}")
+
+                backup_dir = stanza_dir / spec["label"]
+                (backup_dir / "pg_data" / "global").mkdir(parents=True)
+                (backup_dir / "pg_data" / "PG_VERSION").write_text(f"{spec.get('db-version', '17')}\n")
+                (backup_dir / "pg_data" / "global" / "pg_control").write_bytes(bytes(8192))
+                manifest = (
+                    "[backup]\n"
+                    f"backup-label=\"{spec['label']}\"\n"
+                    f"backup-type=\"{spec['type']}\"\n"
+                    + (f"backup-prior=\"{spec['prior']}\"\n" if spec.get("prior") else "")
+                    + f"backup-timestamp-start={start}\n"
+                    f"backup-timestamp-stop={stop}\n"
+                    f"backup-lsn-start=\"{spec['start-lsn']}\"\n"
+                    f"backup-lsn-stop=\"{spec['stop-lsn']}\"\n"
+                    f"backup-archive-start=\"{archive_start}\"\n"
+                    f"backup-archive-stop=\"{archive_stop}\"\n"
+                    "\n[backup:db]\n"
+                    f"db-version=\"{spec.get('db-version', '17')}\"\n"
+                    "\n[target:file]\n"
+                )
+                (backup_dir / "backup.manifest").write_text(manifest)
+                (backup_dir / "backup.manifest.copy").write_text(manifest)
+
+            (stanza_dir / "backup.info").write_text(
+                "[backrest]\nbackrest-version=\"2.54\"\n\n[backup:current]\n"
+                + "".join(line + "\n" for line in current)
+            )
+        return root
+
+    return build
+
+
+@pytest.fixture
+def basebackup_dir(tmp_path):
+    """
+    Build a plain pg_basebackup backup under <root>/<name>: base/, global/
+    with a zero-filled pg_control, PG_VERSION, backup_label and backup_manifest (WAL-Ranges give stop LSN).
+
+    Options: timeline, start_time ("YYYY-MM-DD HH:MM:SS UTC"),
+    incremental_from (LSN of the parent, PG17+ incremental), system_id,
+    pg_wal (segment names to create in pg_wal/), root_name.
+    """
+
+    def build(name, start_lsn, stop_lsn, timeline=1,
+              start_time="2026-10-01 10:00:00 UTC", incremental_from=None,
+              system_id=7300000000000000001, pg_wal=(), root_name="basebackups"):
+        backup = tmp_path / root_name / name
+        for sub in ("base", "global"):
+            (backup / sub).mkdir(parents=True)
+        (backup / "PG_VERSION").write_text("17\n")
+        (backup / "global" / "pg_control").write_bytes(bytes(8192))
+
+        label = (
+            f"START WAL LOCATION: {start_lsn} (file {lsn_segment(start_lsn, timeline)})\n"
+            f"CHECKPOINT LOCATION: {start_lsn}\n"
+            "BACKUP METHOD: streamed\n"
+            "BACKUP FROM: primary\n"
+            f"START TIME: {start_time}\n"
+            f"LABEL: {name}\n"
+            f"START TIMELINE: {timeline}\n"
+        )
+        if incremental_from:
+            label += f"INCREMENTAL FROM LSN: {incremental_from}\nINCREMENTAL FROM TLI: {timeline}\n"
+        (backup / "backup_label").write_text(label)
+
+        body = (
+            "{ \"PostgreSQL-Backup-Manifest-Version\": 2,\n"
+            f"\"System-Identifier\": {system_id},\n"
+            "\"Files\": [\n],\n"
+            "\"WAL-Ranges\": [\n"
+            f"{{ \"Timeline\": {timeline}, \"Start-LSN\": \"{start_lsn}\", \"End-LSN\": \"{stop_lsn}\" }}\n"
+            "],\n"
+        )
+        checksum = hashlib.sha256(body.encode()).hexdigest()
+        (backup / "backup_manifest").write_text(body + f"\"Manifest-Checksum\": \"{checksum}\"}}\n")
+
+        if pg_wal:
+            (backup / "pg_wal").mkdir()
+            for seg in pg_wal:
+                (backup / "pg_wal" / seg).write_bytes(bytes(1024))
+        return backup.parent
 
     return build
