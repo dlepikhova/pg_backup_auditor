@@ -122,5 +122,8 @@ typedef struct {
 
 ValidationResult* check_wal_restore_chain(BackupInfo *backups, WALArchiveInfo *wal_info,
 										  WalRestoreChainInfo *info);
+ValidationResult* check_wal_restore_chain_filtered(BackupInfo *backups, WALArchiveInfo *wal_info,
+												   bool (*include)(const BackupInfo *, const void *),
+												   const void *ctx, WalRestoreChainInfo *info);
 
 #endif /* COMMON_H */

@@ -26,6 +26,7 @@
 #include "arg_parser.h"
 #include "adapter.h"
 #include "backup_chain.h"
+#include "wal_archive_group.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -717,45 +718,55 @@ print_orphans_section(const BackupChain *orphan_chain)
  * ------------------------------------------------------------------ */
 
 static bool
-print_wal_section(const char *wal_archive_dir, WALArchiveInfo *wal_info,
-				  BackupInfo *backups)
+in_group(const BackupInfo *backup, const void *group)
 {
-	bool wal_ok = true;
+	return wal_archive_group_has(group, backup);
+}
 
-	const char *col = use_color ? COLOR_CYAN : "";
-	const char *rst = use_color ? COLOR_RESET : "";
-	printf("%sWAL%s\n", col, rst);
+/* One group's archive: segments, size and WAL between its backups */
+static bool
+print_wal_group(const WalArchiveGroup *group, BackupInfo *backups)
+{
+	WALArchiveInfo *wal_info = group->wal_info;
+	bool            wal_ok = true;
+	char            label[160];
 
-	if (wal_archive_dir == NULL || wal_info == NULL)
+	wal_archive_group_label(group, label, sizeof(label));
+	printf("  %s\n", label);
+
+	if (group->not_scanned)
 	{
-		printf("  No WAL archive provided (use --wal-archive to enable)\n");
+		printf("    Coverage:   %s[NOT CHECKED]%s %s WAL archive format is not scanned\n",
+			   use_color ? COLOR_YELLOW : "", use_color ? COLOR_RESET : "",
+			   backup_tool_to_string(group->tool));
 		return true;
 	}
 
-	printf("  Archive:    %s\n", wal_archive_dir);
-	printf("  Segments:   %d\n", wal_info->segment_count);
+	printf("    Archive:    %s\n", group->archive_path);
+	printf("    Segments:   %d\n", wal_info->segment_count);
 
-	uint64_t wal_size = get_directory_size(wal_archive_dir);
+	uint64_t wal_size = get_directory_size(group->archive_path);
 	char     size_str[32];
 	format_bytes(wal_size, size_str, sizeof(size_str));
-	printf("  Size:       %s\n", size_str);
+	printf("    Size:       %s\n", size_str);
 
 	/* WAL restore chain coverage */
 	WalRestoreChainInfo chain;
-	ValidationResult *chain_result = check_wal_restore_chain(backups, wal_info, &chain);
+	ValidationResult *chain_result =
+		check_wal_restore_chain_filtered(backups, wal_info, in_group, group, &chain);
 	if (chain_result != NULL)
 	{
 		if (chain_result->error_count > 0)
 		{
-			printf("  Coverage:   %s[INCOMPLETE]%s WAL gaps detected:\n",
+			printf("    Coverage:   %s[INCOMPLETE]%s WAL gaps detected:\n",
 				   use_color ? COLOR_RED : "", use_color ? COLOR_RESET : "");
 			for (int i = 0; i < chain_result->error_count; i++)
-				printf("              %s\n", chain_result->errors[i]);
+				printf("                %s\n", chain_result->errors[i]);
 			wal_ok = false;
 		}
 		else if (chain.backup_count < 2)
 		{
-			printf("  Coverage:   %s[NOT CHECKED]%s needs at least 2 completed backups "
+			printf("    Coverage:   %s[NOT CHECKED]%s needs at least 2 completed backups "
 				   "(OK, DONE or WARNING), found %d%s%s\n",
 				   use_color ? COLOR_YELLOW : "", use_color ? COLOR_RESET : "",
 				   chain.backup_count,
@@ -764,12 +775,39 @@ print_wal_section(const char *wal_archive_dir, WALArchiveInfo *wal_info,
 		}
 		else
 		{
-			printf("  Coverage:   %s[OK]%s no WAL gaps between %s and %s (%d completed backups)\n",
+			printf("    Coverage:   %s[OK]%s no WAL gaps between %s and %s (%d completed backups)\n",
 				   use_color ? COLOR_GREEN : "", use_color ? COLOR_RESET : "",
 				   chain.first->backup_id, chain.last->backup_id, chain.backup_count);
 		}
 		free_validation_result(chain_result);
 	}
+
+	return wal_ok;
+}
+
+static bool
+print_wal_section(WalArchiveGroups *groups, BackupInfo *backups)
+{
+	bool wal_ok = true;
+	bool shown = false;
+
+	const char *col = use_color ? COLOR_CYAN : "";
+	const char *rst = use_color ? COLOR_RESET : "";
+	printf("%sWAL%s\n", col, rst);
+
+	for (int gi = 0; groups != NULL && gi < groups->count; gi++)
+	{
+		const WalArchiveGroup *group = &groups->groups[gi];
+
+		if (group->wal_info == NULL && !group->not_scanned)
+			continue;
+		if (!print_wal_group(group, backups))
+			wal_ok = false;
+		shown = true;
+	}
+
+	if (!shown)
+		printf("  No WAL archive provided (use --wal-archive to enable)\n");
 
 	return wal_ok;
 }
@@ -838,8 +876,6 @@ cmd_audit_main(int argc, char **argv)
 {
 	AuditOptions    opts;
 	BackupInfo     *backups         = NULL;
-	WALArchiveInfo *wal_info        = NULL;
-	char           *wal_path_alloc  = NULL;  /* auto-detected path, must be freed */
 	int ret;
 
 	init_options(&opts);
@@ -863,47 +899,8 @@ cmd_audit_main(int argc, char **argv)
 		return EXIT_GENERAL_ERROR;
 	}
 
-	/* Scan WAL archive — explicit or auto-detected */
-	const char *wal_archive_display = opts.wal_archive;  /* path shown in output */
-
-	if (opts.wal_archive != NULL)
-	{
-		log_info("Scanning WAL archive: %s", opts.wal_archive);
-		wal_info = scan_wal_archive(opts.wal_archive);
-		if (wal_info == NULL)
-			log_warning("Failed to scan WAL archive: %s", opts.wal_archive);
-		else
-			log_info("Found %d WAL segments in archive", wal_info->segment_count);
-	}
-	else
-	{
-		/* Auto-detect WAL archive for archive-mode backups */
-		for (BackupInfo *b = backups; b != NULL; b = b->next)
-		{
-			if (b->wal_stream || b->start_lsn == 0)
-				continue;
-			BackupAdapter *adapter = get_adapter_for_tool(b->tool);
-			if (adapter == NULL || adapter->get_wal_archive_path == NULL)
-				continue;
-			char *wal_path = adapter->get_wal_archive_path(
-				b->backup_path, b->instance_name);
-			if (wal_path == NULL)
-				continue;
-			log_info("Auto-detected WAL archive: %s", wal_path);
-			wal_info = scan_wal_archive(wal_path);
-			if (wal_info != NULL)
-			{
-				wal_path_alloc    = wal_path;
-				wal_archive_display = wal_path_alloc;
-				log_info("Found %d WAL segments in archive", wal_info->segment_count);
-			}
-			else
-			{
-				free(wal_path);
-			}
-			break;
-		}
-	}
+	/* WAL archive of each (tool, instance) group, or the explicit one */
+	WalArchiveGroups *wal_groups = wal_archive_groups_build(backups, opts.wal_archive, true);
 
 	/* Build chains */
 	int          nchains = 0;
@@ -912,8 +909,7 @@ cmd_audit_main(int argc, char **argv)
 	{
 		fprintf(stderr, "Error: Failed to build backup chains\n");
 		free_backup_list(backups);
-		if (wal_info != NULL)
-			free_wal_archive_info(wal_info);
+		wal_archive_groups_free(wal_groups);
 		return EXIT_GENERAL_ERROR;
 	}
 
@@ -961,7 +957,9 @@ cmd_audit_main(int argc, char **argv)
 
 	for (int ci = 0; ci < full_count; ci++)
 	{
-		ChainStatus cs = print_chain_audit(&chains[ci], ci + 1, wal_info);
+		WalArchiveGroup *group = wal_archive_group_for(wal_groups, chains[ci].root);
+		ChainStatus cs = print_chain_audit(&chains[ci], ci + 1,
+										   group != NULL ? group->wal_info : NULL);
 		if (cs == CHAIN_STATUS_BROKEN)   has_broken   = true;
 		if (cs == CHAIN_STATUS_DEGRADED) has_degraded = true;
 	}
@@ -992,7 +990,7 @@ cmd_audit_main(int argc, char **argv)
 	}
 
 	/* WAL section */
-	wal_ok = print_wal_section(wal_archive_display, wal_info, backups);
+	wal_ok = print_wal_section(wal_groups, backups);
 	if (!wal_ok)
 		has_degraded = true;
 
@@ -1039,10 +1037,7 @@ cmd_audit_main(int argc, char **argv)
 		free(stats);
 	backup_chain_free(chains, nchains);
 	free_backup_list(backups);
-	if (wal_info != NULL)
-		free_wal_archive_info(wal_info);
-	if (wal_path_alloc != NULL)
-		free(wal_path_alloc);
+	wal_archive_groups_free(wal_groups);
 
 	return (has_broken || has_degraded) ? EXIT_VALIDATION_FAILED : EXIT_SUCCESS;
 }

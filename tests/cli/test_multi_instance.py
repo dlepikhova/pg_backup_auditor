@@ -34,27 +34,29 @@ def two_probackup_instances(probackup_catalog):
     return root
 
 
-def test_probackup_instances_share_first_archive(auditor, probackup_catalog):
-    root = two_probackup_instances(probackup_catalog)
-
-    r = auditor("audit", "-B", root)
-
-    # Wrong now (bug 9): one archive for the whole catalog, so one instance is
-    # checked against the other's WAL (which one depends on directory order)
-    archives = [line for line in r.stdout.splitlines() if line.strip().startswith("Archive:")]
-    assert len(archives) == 1, r.stdout
-    assert ("wal/node1" in archives[0]) != ("wal/node2" in archives[0])
-
-
-def test_probackup_instances_false_gap_across_instances(auditor, probackup_catalog):
+def test_probackup_instances_use_own_archive(auditor, probackup_catalog):
     root = two_probackup_instances(probackup_catalog)
 
     for args in (("audit",), ("check", "--level=checksums")):
         r = auditor(args[0], "-B", root, *args[1:])
 
-        # Wrong now (bug 9): backups of both instances form one LSN sequence,
-        # so a "gap" is reported between A002 (node1) and B002 (node2)
-        assert "backup A002 (stop=0/5000100) → B002 (start=0/8000028)" in r.stdout, r.stdout
+        # Each instance is checked against its own WAL archive
+        assert "pg_probackup, instance node1" in r.stdout, r.stdout
+        assert "pg_probackup, instance node2" in r.stdout
+        assert "wal/node1" in r.stdout and "wal/node2" in r.stdout
+        assert "no WAL gaps between A001 and A002 (2 completed backups)" in r.stdout
+
+
+def test_probackup_instances_no_gap_across_instances(auditor, probackup_catalog):
+    root = two_probackup_instances(probackup_catalog)
+
+    for args in (("audit",), ("check", "--level=checksums")):
+        r = auditor(args[0], "-B", root, *args[1:])
+
+        # Backups of different instances are never compared; the gap in
+        # node2's own archive (...04-...07) is reported between its backups
+        assert "A002 (stop=0/5000100) → B002" not in r.stdout, r.stdout
+        assert "backup B001 (stop=0/3000100) → B002 (start=0/8000028)" in r.stdout
 
 
 # ------------------------------------------------------------------ pgBackRest
@@ -111,8 +113,8 @@ def test_basebackup_incremental_chained_to_other_cluster(auditor, basebackup_dir
 
 # ---------------------------------------------------------------- mixed tools
 
-def test_pgbackrest_checked_against_probackup_archive(auditor, probackup_catalog,
-                                                      pgbackrest_repo):
+def test_pgbackrest_not_checked_against_probackup_archive(auditor, probackup_catalog,
+                                                          pgbackrest_repo):
     root = probackup_catalog(archive_backup("TST001", "0/2000028", "0/2000100"),
                              wal=segments("0/1000000", "0/2000000", "0/3000000"))
     pgbackrest_repo({"main": [{"label": "20261001-110000F", "type": "full",
@@ -120,9 +122,11 @@ def test_pgbackrest_checked_against_probackup_archive(auditor, probackup_catalog
                                "timestamp-start": 1790852400}]},
                     root_name="catalog/repo")
 
-    r = auditor("check", "-B", root, "--level=checksums")
+    for args in (("audit",), ("check", "--level=checksums")):
+        r = auditor(args[0], "-B", root, *args[1:])
 
-    # Wrong now (bug 9): README says WAL checks are skipped for pgBackRest,
-    # but in a mixed catalog its backup is checked against pg_probackup's WAL
-    assert "Missing WAL segment: 000000010000000000000009" in r.stdout, r.stdout
-    assert "backup TST001 (stop=0/2000100) → 20261001-110000F" in r.stdout
+        # pgBackRest WAL is reported as not checked, never checked against
+        # pg_probackup's archive, and backups of the two tools are not compared
+        assert "pgBackRest WAL archive format is not scanned" in r.stdout, r.stdout
+        assert "000000010000000000000009" not in r.stdout
+        assert "→ 20261001-110000F" not in r.stdout

@@ -1217,6 +1217,15 @@ ValidationResult*
 check_wal_restore_chain(BackupInfo *backups, WALArchiveInfo *wal_info,
 						WalRestoreChainInfo *info)
 {
+	return check_wal_restore_chain_filtered(backups, wal_info, NULL, NULL, info);
+}
+
+/* Same, over the backups for which include(backup, ctx) is true */
+ValidationResult*
+check_wal_restore_chain_filtered(BackupInfo *backups, WALArchiveInfo *wal_info,
+								 bool (*include)(const BackupInfo *, const void *),
+								 const void *ctx, WalRestoreChainInfo *info)
+{
 	ValidationResult   *result;
 	BackupInfo        **arr;
 	int					n, i;
@@ -1244,7 +1253,7 @@ check_wal_restore_chain(BackupInfo *backups, WALArchiveInfo *wal_info,
 	 */
 	n = 0;
 	for (BackupInfo *b = backups; b != NULL; b = b->next)
-		if (chain_eligible(b))
+		if (chain_eligible(b) && (include == NULL || include(b, ctx)))
 			n++;
 
 	if (n < 2)
@@ -1253,7 +1262,7 @@ check_wal_restore_chain(BackupInfo *backups, WALArchiveInfo *wal_info,
 		{
 			info->backup_count = n;
 			for (BackupInfo *b = backups; b != NULL && n == 1; b = b->next)
-				if (chain_eligible(b))
+				if (chain_eligible(b) && (include == NULL || include(b, ctx)))
 					info->first = info->last = b;
 		}
 		log_debug("WAL restore chain: fewer than 2 eligible backups — skipping");
@@ -1266,7 +1275,7 @@ check_wal_restore_chain(BackupInfo *backups, WALArchiveInfo *wal_info,
 
 	i = 0;
 	for (BackupInfo *b = backups; b != NULL; b = b->next)
-		if (chain_eligible(b))
+		if (chain_eligible(b) && (include == NULL || include(b, ctx)))
 			arr[i++] = b;
 
 	qsort(arr, (size_t)n, sizeof(*arr), compare_backup_by_lsn);

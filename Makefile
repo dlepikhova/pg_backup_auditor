@@ -51,6 +51,7 @@ SRCS = src/main.c \
        src/common/crc32c.c \
        src/common/arg_parser.c \
        src/common/backup_chain.c \
+       src/common/wal_archive_group.c \
        src/common/ini_parser.c \
        src/common/sha256.c \
        src/scanner/fs_scanner.c \
