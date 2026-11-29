@@ -349,7 +349,7 @@ pg_basebackup and pg_probackup adapters work with the PostgreSQL version that cr
 
 ## Known Limitations
 
-- **pgBackRest WAL**: pgBackRest stores WAL in subdirectories with hash-suffixed compressed filenames — this format cannot be scanned by the WAL validator. WAL checks are skipped for pgBackRest backups; a note is shown in output.
+- **pgBackRest WAL**: pgBackRest stores WAL in subdirectories with hash-suffixed compressed filenames — this format cannot be scanned by the WAL validator. WAL checks are skipped for pgBackRest backups, and `check` and `audit` report the pgBackRest WAL archive as NOT CHECKED.
 - **pg_basebackup tar format**: per-file checksums inside tar archives require unpacking and are not verified. The manifest self-checksum is still validated.
 - **pgBackRest compressed backups**: per-file checksums require decompression and are not verified for compressed (`pg_data.gz` etc.) backups.
 - **`tool_version`**: populated for pgBackRest (`backrest-version` from `backup.info`); not yet implemented for pg_basebackup and pg_probackup.
@@ -357,7 +357,7 @@ pg_basebackup and pg_probackup adapters work with the PostgreSQL version that cr
 - **pg_combinebackup (PG17+)**: backups produced by `pg_combinebackup` have `backup_manifest` but no `backup_label`. Metadata parsing from `backup_manifest` is not yet implemented; these backups are listed with status ERROR.
 - **`node_name`**: always reported as `localhost` for pg_basebackup backups. Extraction from the backup directory name or connection metadata is not yet implemented.
 - **pg_probackup custom WAL location**: if `pg_probackup.conf` specifies a non-default WAL archive path, it is ignored. WAL validation always looks in the default location relative to the catalog.
-- **Several instances in one catalog**: backups of all instances are ordered into one LSN sequence for the WAL check between backups, and one WAL archive is used for all of them. On a catalog with several instances or clusters the result may compare backups of different instances. Per-cluster analysis is planned (see [ROADMAP.md](ROADMAP.md)).
+- **Several instances in one catalog**: each instance (pg_probackup instance, pgBackRest stanza) is checked against its own WAL archive, unless `--wal-archive` is given, which applies to all backups. Instances of one cluster that share an archive (a primary and its standby) are still checked separately, and the parent of an incremental backup is looked up across the whole catalog, so it may be taken from another instance. Per-cluster analysis is planned (see [ROADMAP.md](ROADMAP.md)).
 - **pg_probackup tablespace and database map**: entries in `tablespace_map` and `database_map` are not verified against the actual backup file tree.
 
 ## Roadmap

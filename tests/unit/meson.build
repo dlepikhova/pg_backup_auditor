@@ -11,6 +11,7 @@ test_common_sources = files(
   '../../src/common/sha256.c',
   '../../src/common/arg_parser.c',
   '../../src/common/backup_chain.c',
+  '../../src/common/wal_archive_group.c',
   '../../src/scanner/fs_scanner.c',
   '../../src/adapters/adapter_registry.c',
   '../../src/adapters/pg_basebackup.c',
