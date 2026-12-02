@@ -21,6 +21,7 @@
 
 
 #include "pg_backup_auditor.h"
+#include "backup_time.h"
 #include "cmd_help.h"
 #include "arg_parser.h"
 #include "adapter.h"
@@ -395,6 +396,11 @@ cmd_check_main(int argc, char **argv)
 	printf("====================================================\n");
 	printf("Directory:        %s\n", opts.backup_dir);
 	printf("Validation level: %s\n", level_names[opts.level]);
+	{
+		char zone_name[64];
+		host_time_zone_name(zone_name, sizeof(zone_name));
+		printf("Times are local to this host (%s)\n", zone_name);
+	}
 	printf("====================================================\n");
 
 	int backup_count = 0;
@@ -474,8 +480,7 @@ cmd_check_main(int argc, char **argv)
 			{
 				char date_str[32] = "N/A";
 				if (chain->root->start_time > 0)
-					strftime(date_str, sizeof(date_str), "%Y-%m-%d",
-							 localtime(&chain->root->start_time));
+					format_local_date(chain->root->start_time, date_str, sizeof(date_str));
 
 				int incr_count = chain->count - 1;
 				printf("Chain: %s  %s  %s",

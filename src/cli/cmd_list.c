@@ -22,6 +22,7 @@
 #define _XOPEN_SOURCE 700
 
 #include "pg_backup_auditor.h"
+#include "backup_time.h"
 #include "cmd_help.h"
 #include "arg_parser.h"
 #include <stdio.h>
@@ -478,17 +479,8 @@ print_backup_table_row_tree(const BackupInfo *backup,
 	char pg_ver_str[8];
 	char id_field[128];
 
-	if (backup->start_time > 0)
-		strftime(start_time, sizeof(start_time), "%Y-%m-%d %H:%M:%S",
-				 localtime(&backup->start_time));
-	else
-		snprintf(start_time, sizeof(start_time), "N/A");
-
-	if (backup->end_time > 0)
-		strftime(end_time, sizeof(end_time), "%Y-%m-%d %H:%M:%S",
-				 localtime(&backup->end_time));
-	else
-		snprintf(end_time, sizeof(end_time), "N/A");
+	format_local_time(backup->start_time, false, start_time, sizeof(start_time));
+	format_local_time(backup->end_time, false, end_time, sizeof(end_time));
 
 	if (backup->data_bytes > 0)
 	{
@@ -972,6 +964,12 @@ cmd_list_main(int argc, char **argv)
 		fprintf(stderr, "No backups found in %s\n", opts.backup_dir);
 		log_info("No backups found");
 		return EXIT_GENERAL_ERROR;
+	}
+
+	{
+		char zone_name[64];
+		host_time_zone_name(zone_name, sizeof(zone_name));
+		printf("Times are local to this host (%s)\n", zone_name);
 	}
 
 	/* Output results (sorting is done per-directory group inside output_backups) */

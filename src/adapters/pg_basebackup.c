@@ -22,6 +22,7 @@
 #define _XOPEN_SOURCE 700
 
 #include "pg_backup_auditor.h"
+#include "backup_time.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -606,22 +607,23 @@ pg_basebackup_read_metadata(const char *backup_path, BackupInfo *info)
 					   &tm_time.tm_year, &tm_time.tm_mon, &tm_time.tm_mday,
 					   &tm_time.tm_hour, &tm_time.tm_min, &tm_time.tm_sec) == 6)
 			{
-				tm_time.tm_year -= 1900;  /* years since 1900 */
-				tm_time.tm_mon -= 1;      /* 0-11 */
-				tm_time.tm_isdst = -1;    /* auto-detect DST */
+				BackupTimeStatus st;
+				char             zone[64];
 
-				info->start_time = mktime(&tm_time);
-				found_start_time = true;
-
-				/* Generate backup_id from START TIME: YYYYMMDD-HHMMSS */
+				/* Generate backup_id from START TIME as written: YYYYMMDD-HHMMSS */
 				snprintf(info->backup_id, sizeof(info->backup_id),
 						 "%04d%02d%02d-%02d%02d%02d",
-						 tm_time.tm_year + 1900,
-						 tm_time.tm_mon + 1,
+						 tm_time.tm_year,
+						 tm_time.tm_mon,
 						 tm_time.tm_mday,
 						 tm_time.tm_hour,
 						 tm_time.tm_min,
 						 tm_time.tm_sec);
+
+				/* Time zone is log_timezone of the server (%Z) */
+				st = parse_backup_time(value, &info->start_time, zone, sizeof(zone));
+				warn_backup_time(st, info->backup_id, "START TIME", "backup_label", zone);
+				found_start_time = st != BACKUP_TIME_INVALID;
 			}
 		}
 		/* START TIMELINE: 1 */
