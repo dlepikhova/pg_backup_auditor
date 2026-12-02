@@ -22,6 +22,7 @@
 #define _XOPEN_SOURCE 700
 
 #include "pg_backup_auditor.h"
+#include "backup_time.h"
 #include "cmd_help.h"
 #include "arg_parser.h"
 #include "adapter.h"
@@ -151,17 +152,6 @@ format_bytes(uint64_t bytes, char *buf, size_t size)
 		snprintf(buf, size, "%llu B", (unsigned long long)bytes);
 }
 
-static void
-format_timestamp(time_t t, char *buf, size_t size)
-{
-	if (t == 0)
-	{
-		snprintf(buf, size, "N/A");
-		return;
-	}
-	struct tm *tm_info = localtime(&t);
-	strftime(buf, size, "%Y-%m-%d %H:%M:%S", tm_info);
-}
 
 /* ------------------------------------------------------------------ *
  * Anomaly detection
@@ -515,8 +505,7 @@ print_chain_audit(const BackupChain *chain, int chain_num, const WALArchiveInfo 
 	{
 		char date_str[32] = "N/A";
 		if (chain->root->start_time > 0)
-			strftime(date_str, sizeof(date_str), "%Y-%m-%d",
-					 localtime(&chain->root->start_time));
+			format_local_date(chain->root->start_time, date_str, sizeof(date_str));
 
 		int incr_count = chain->count - 1;
 		printf("Chain %d: %s  %s  %s",
@@ -587,11 +576,11 @@ print_chain_audit(const BackupChain *chain, int chain_num, const WALArchiveInfo 
 	{
 		char ts[32], lsn_str[32];
 
-		format_timestamp(oldest_time, ts, sizeof(ts));
+		format_local_time(oldest_time, true, ts, sizeof(ts));
 		format_lsn(oldest_lsn, lsn_str, sizeof(lsn_str));
 		printf("  Oldest recovery point:   %s  (%s) [from backup]\n", ts, lsn_str);
 
-		format_timestamp(latest_time, ts, sizeof(ts));
+		format_local_time(latest_time, true, ts, sizeof(ts));
 		format_lsn(latest_lsn, lsn_str, sizeof(lsn_str));
 		printf("  Latest recovery point:   %s  (%s) [from backup]\n", ts, lsn_str);
 
@@ -917,7 +906,7 @@ cmd_audit_main(int argc, char **argv)
 	{
 		time_t now = time(NULL);
 		char   now_str[32];
-		format_timestamp(now, now_str, sizeof(now_str));
+		format_local_time(now, true, now_str, sizeof(now_str));
 
 		const char *title_col = use_color ? COLOR_CYAN : "";
 		const char *rst = use_color ? COLOR_RESET : "";
@@ -929,6 +918,11 @@ cmd_audit_main(int argc, char **argv)
 			display_dir = resolved_dir;
 		printf("Directory:  %s\n", display_dir);
 		printf("Time:       %s\n", now_str);
+		{
+			char zone_name[64];
+			host_time_zone_name(zone_name, sizeof(zone_name));
+			printf("Times are local to this host (%s)\n", zone_name);
+		}
 	}
 
 	printf("\n");

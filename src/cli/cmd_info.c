@@ -21,6 +21,7 @@
 
 
 #include "pg_backup_auditor.h"
+#include "backup_time.h"
 #include "cmd_help.h"
 #include "arg_parser.h"
 #include <stdio.h>
@@ -182,22 +183,18 @@ print_backup_info(const BackupInfo *backup)
 
 	/* Timing Information */
 	printf("TIMING:\n");
-	if (backup->start_time > 0)
-		strftime(start_time, sizeof(start_time), "%Y-%m-%d %H:%M:%S",
-				 localtime(&backup->start_time));
-	else
-		snprintf(start_time, sizeof(start_time), "N/A");
-
-	if (backup->end_time > 0)
-		strftime(end_time, sizeof(end_time), "%Y-%m-%d %H:%M:%S",
-				 localtime(&backup->end_time));
-	else
-		snprintf(end_time, sizeof(end_time), "N/A");
+	format_local_time(backup->start_time, true, start_time, sizeof(start_time));
+	format_local_time(backup->end_time, true, end_time, sizeof(end_time));
 
 	format_duration(backup->start_time, backup->end_time, duration, sizeof(duration));
 
 	printf("  Start Time:      %s\n", start_time);
 	printf("  End Time:        %s\n", end_time);
+	{
+		char zone_name[64];
+		host_time_zone_name(zone_name, sizeof(zone_name));
+		printf("  Time Zone:       local to this host (%s)\n", zone_name);
+	}
 	printf("  Duration:        %s\n", duration);
 	printf("\n");
 

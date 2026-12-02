@@ -22,6 +22,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "pg_backup_auditor.h"
+#include "backup_time.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -168,35 +169,6 @@ pg_probackup_scan(const char *backup_path)
 	return info;
 }
 
-/*
- * Parse timestamp from pg_probackup format
- * Expected formats:
- * - 'YYYY-MM-DD HH:MM:SS' (with quotes)
- * - YYYY-MM-DD HH:MM:SS+TZ
- */
-static time_t
-parse_pg_probackup_timestamp(const char *str)
-{
-	struct tm tm_time = {0};
-	int year, mon, mday, hour, min, sec;
-
-	/* Try to parse: YYYY-MM-DD HH:MM:SS */
-	if (sscanf(str, "%d-%d-%d %d:%d:%d",
-			   &year, &mon, &mday, &hour, &min, &sec) == 6)
-	{
-		tm_time.tm_year = year - 1900;  /* years since 1900 */
-		tm_time.tm_mon = mon - 1;       /* 0-11 */
-		tm_time.tm_mday = mday;
-		tm_time.tm_hour = hour;
-		tm_time.tm_min = min;
-		tm_time.tm_sec = sec;
-		tm_time.tm_isdst = -1;           /* auto-detect DST */
-
-		return mktime(&tm_time);
-	}
-
-	return 0;
-}
 
 /*
  * Parse a single line from backup.control file
@@ -283,6 +255,8 @@ pg_probackup_read_metadata(const char *backup_path, BackupInfo *info)
 	FILE *fp;
 	char line[1024];
 	char value[256] = {0};
+	BackupTimeStatus start_status = BACKUP_TIME_OK, end_status = BACKUP_TIME_OK;
+	char start_zone[64] = "", end_zone[64] = "";
 
 	/* Construct path to backup.control */
 	path_join(control_path, sizeof(control_path), backup_path, "backup.control");
@@ -380,7 +354,8 @@ pg_probackup_read_metadata(const char *backup_path, BackupInfo *info)
 		parse_control_line(line, "start-time", value, sizeof(value));
 		if (value[0] != '\0')
 		{
-			info->start_time = parse_pg_probackup_timestamp(value);
+			start_status = parse_backup_time(value, &info->start_time,
+											 start_zone, sizeof(start_zone));
 			value[0] = '\0';
 			continue;
 		}
@@ -389,7 +364,8 @@ pg_probackup_read_metadata(const char *backup_path, BackupInfo *info)
 		parse_control_line(line, "end-time", value, sizeof(value));
 		if (value[0] != '\0')
 		{
-			info->end_time = parse_pg_probackup_timestamp(value);
+			end_status = parse_backup_time(value, &info->end_time,
+										   end_zone, sizeof(end_zone));
 			value[0] = '\0';
 			continue;
 		}
@@ -485,6 +461,13 @@ pg_probackup_read_metadata(const char *backup_path, BackupInfo *info)
 	}
 
 	fclose(fp);
+
+	{
+		const char *id = info->backup_id[0] != '\0' ? info->backup_id : backup_path;
+
+		warn_backup_time(start_status, id, "start-time", "backup.control", start_zone);
+		warn_backup_time(end_status, id, "end-time", "backup.control", end_zone);
+	}
 
 	/*
 	 * Try to read redo_lsn from database/backup_label.

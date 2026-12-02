@@ -22,6 +22,7 @@
 #define _XOPEN_SOURCE 700
 
 #include "pg_backup_auditor.h"
+#include "backup_time.h"
 #include "cmd_help.h"
 #include "arg_parser.h"
 #include "adapter.h"
@@ -147,17 +148,6 @@ format_bytes(uint64_t bytes, char *buf, size_t size)
 		snprintf(buf, size, "%llu B", (unsigned long long)bytes);
 }
 
-static void
-format_timestamp(time_t t, char *buf, size_t size)
-{
-	if (t == 0)
-	{
-		snprintf(buf, size, "N/A");
-		return;
-	}
-	struct tm *tm_info = localtime(&t);
-	strftime(buf, size, "%Y-%m-%d %H:%M:%S", tm_info);
-}
 
 static void
 format_duration(double seconds, char *buf, size_t size)
@@ -599,7 +589,7 @@ cmd_stat_main(int argc, char **argv)
 	{
 		time_t now = time(NULL);
 		char now_str[32];
-		format_timestamp(now, now_str, sizeof(now_str));
+		format_local_time(now, true, now_str, sizeof(now_str));
 
 		const char *title_col = use_color ? COLOR_CYAN : "";
 		const char *rst = use_color ? COLOR_RESET : "";
@@ -610,7 +600,13 @@ cmd_stat_main(int argc, char **argv)
 		if (realpath(opts.backup_dir, resolved_dir) != NULL)
 			display_dir = resolved_dir;
 		printf("Directory:  %s\n", display_dir);
-		printf("Time:       %s\n\n", now_str);
+		printf("Time:       %s\n", now_str);
+		{
+			char zone_name[64];
+			host_time_zone_name(zone_name, sizeof(zone_name));
+			printf("Times are local to this host (%s)\n", zone_name);
+		}
+		printf("\n");
 	}
 
 	/* Group and print statistics by tool and instance */
