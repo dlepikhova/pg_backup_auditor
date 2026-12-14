@@ -36,6 +36,9 @@
 /* PostgreSQL types */
 typedef uint64_t XLogRecPtr;
 typedef uint32_t TimeLineID;
+typedef uint64_t XLogSegNo;		/* WAL segment number: LSN / segment size */
+
+#define DEFAULT_WAL_SEGMENT_SIZE 0x1000000U	/* 16 MB */
 
 /* Backup types; zero value is UNKNOWN so unparsed metadata is never FULL */
 typedef enum {
@@ -125,6 +128,7 @@ typedef struct {
 	char            archive_path[PATH_MAX];
 	int             segment_count;
 	WALSegmentName *segments;
+	uint32_t        segment_size;	/* from segment headers; 0 if not detected yet */
 } WALArchiveInfo;
 
 /* Validation result */

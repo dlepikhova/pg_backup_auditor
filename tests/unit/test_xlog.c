@@ -151,25 +151,59 @@ START_TEST(test_lsn_to_seg_timeline)
 }
 END_TEST
 
-/*
- * Test: Convert LSN to WAL segment with overflow
- */
-START_TEST(test_lsn_to_seg_overflow)
+/* File name PostgreSQL gives the segment holding lsn */
+static void
+assert_segment_name(XLogRecPtr lsn, uint32_t seg_size, const char *expected)
 {
 	WALSegmentName seg;
+	char           name[32];
 
-	/* Test large LSN that causes log_id increment
-	 * Segment number = LSN / 16MB
-	 * log_id = segment_number / 0x100000000
-	 * seg_id = segment_number % 0x100000000
-	 */
+	lsn_to_seg(lsn, 1, &seg, seg_size);
+	format_wal_filename(&seg, name, sizeof(name));
+	ck_assert_str_eq(name, expected);
+}
 
-	/* LSN that results in segment 0x100000001 */
-	uint64_t large_lsn = 0x100000001ULL * 0x1000000ULL;
-	lsn_to_seg(large_lsn, 1, &seg, 0x1000000);
-	ck_assert_uint_eq(seg.timeline, 1);
-	ck_assert_uint_eq(seg.log_id, 1);
-	ck_assert_uint_eq(seg.seg_id, 1);
+/*
+ * Test: names past 4 GB of WAL.  PostgreSQL's XLogFileName splits the segment
+ * number by the segments per 4 GB (256 for 16 MB), not by 2^32.
+ */
+START_TEST(test_lsn_to_seg_above_4gb)
+{
+	/* 16 MB */
+	assert_segment_name(0xFF000028ULL, 0x1000000, "0000000100000000000000FF");
+	assert_segment_name(0x100000000ULL, 0x1000000, "000000010000000100000000");
+	assert_segment_name(0x2FE000028ULL, 0x1000000, "0000000100000002000000FE");
+	/* 1 MB: 4096 segments per 4 GB */
+	assert_segment_name(0xFFF00028ULL, 0x100000, "000000010000000000000FFF");
+	assert_segment_name(0x100100000ULL, 0x100000, "000000010000000100000001");
+	/* 64 MB: 64 segments per 4 GB */
+	assert_segment_name(0x3FC000000ULL, 0x4000000, "00000001000000030000003F");
+	/* 0 means 16 MB */
+	assert_segment_name(0x100000000ULL, 0, "000000010000000100000000");
+}
+END_TEST
+
+/*
+ * Test: segment number <-> name <-> LSN for several segment sizes
+ */
+START_TEST(test_segno_round_trip)
+{
+	const uint32_t sizes[] = {0x100000, 0x1000000, 0x4000000, 0x40000000};
+	const XLogRecPtr lsns[] = {0x0ULL, 0xFFFFFFFFULL, 0x100000000ULL,
+							   0x2FE000028ULL, 0xABCDEF123456ULL};
+
+	for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++)
+		for (size_t j = 0; j < sizeof(lsns) / sizeof(lsns[0]); j++)
+		{
+			XLogSegNo      segno = lsn_to_segno(lsns[j], sizes[i]);
+			WALSegmentName seg;
+
+			segno_to_seg(segno, 1, sizes[i], &seg);
+			ck_assert_uint_lt(seg.seg_id, 0x100000000ULL / sizes[i]);
+			ck_assert_uint_eq(seg_to_segno(&seg, sizes[i]), segno);
+			ck_assert_uint_le(segno_to_lsn(segno, sizes[i]), lsns[j]);
+			ck_assert_uint_gt(segno_to_lsn(segno + 1, sizes[i]), lsns[j]);
+		}
 }
 END_TEST
 
@@ -196,7 +230,8 @@ xlog_suite(void)
 	tc_conversion = tcase_create("Conversion");
 	tcase_add_test(tc_conversion, test_lsn_to_seg_basic);
 	tcase_add_test(tc_conversion, test_lsn_to_seg_timeline);
-	tcase_add_test(tc_conversion, test_lsn_to_seg_overflow);
+	tcase_add_test(tc_conversion, test_lsn_to_seg_above_4gb);
+	tcase_add_test(tc_conversion, test_segno_round_trip);
 	suite_add_tcase(s, tc_conversion);
 
 	return s;

@@ -318,6 +318,7 @@ scan_wal_archive(const char *wal_archive_dir)
 	/* Store results */
 	info->segments = segments;
 	info->segment_count = segment_count;
+	info->segment_size = detect_wal_segment_size(info);
 
 	return info;
 }

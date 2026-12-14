@@ -33,6 +33,13 @@ bool parse_lsn(const char *str, XLogRecPtr *lsn);
 int lsn_compare(XLogRecPtr lsn1, XLogRecPtr lsn2);
 void format_lsn(XLogRecPtr lsn, char *buf, size_t bufsize);
 void lsn_to_seg(XLogRecPtr lsn, uint32_t timeline, WALSegmentName *seg, uint32_t wal_segment_size);
+XLogSegNo lsn_to_segno(XLogRecPtr lsn, uint32_t wal_segment_size);
+XLogRecPtr segno_to_lsn(XLogSegNo segno, uint32_t wal_segment_size);
+void segno_to_seg(XLogSegNo segno, TimeLineID timeline, uint32_t wal_segment_size,
+				  WALSegmentName *seg);
+XLogSegNo seg_to_segno(const WALSegmentName *seg, uint32_t wal_segment_size);
+uint32_t detect_wal_segment_size(const WALArchiveInfo *wal_info);
+uint32_t wal_archive_segment_size(const WALArchiveInfo *wal_info);
 bool parse_wal_filename(const char *filename, WALSegmentName *result);
 void format_wal_filename(const WALSegmentName *seg, char *buf, size_t bufsize);
 

@@ -88,39 +88,121 @@ format_lsn(XLogRecPtr lsn, char *buf, size_t bufsize)
 }
 
 /*
- * Convert LSN to WAL segment name
- *
- * WAL segment size is 16MB (0x1000000) by default.
- * LSN is divided by segment size to get segment number.
- * Segment number is split into log_id (upper 32 bits) and seg_id (lower 32 bits).
+ * WAL segment numbers, as in PostgreSQL's xlog_internal.h: a segment number
+ * is LSN / segment size; a file name splits it into log_id and seg_id by
+ * the number of segments per 4 GB (XLogSegmentsPerXLogId), e.g. 256 for
+ * 16 MB segments, so seg_id never reaches that number.
  */
+
+static uint32_t
+segment_size_or_default(uint32_t wal_segment_size)
+{
+	return wal_segment_size != 0 ? wal_segment_size : DEFAULT_WAL_SEGMENT_SIZE;
+}
+
+static uint64_t
+segments_per_xlog_id(uint32_t wal_segment_size)
+{
+	return 0x100000000ULL / segment_size_or_default(wal_segment_size);
+}
+
+XLogSegNo
+lsn_to_segno(XLogRecPtr lsn, uint32_t wal_segment_size)
+{
+	return lsn / segment_size_or_default(wal_segment_size);
+}
+
+/* LSN of the first byte of the segment */
+XLogRecPtr
+segno_to_lsn(XLogSegNo segno, uint32_t wal_segment_size)
+{
+	return segno * segment_size_or_default(wal_segment_size);
+}
+
+void
+segno_to_seg(XLogSegNo segno, TimeLineID timeline, uint32_t wal_segment_size,
+			 WALSegmentName *seg)
+{
+	uint64_t per_id = segments_per_xlog_id(wal_segment_size);
+
+	seg->timeline = timeline;
+	seg->log_id = (uint32_t) (segno / per_id);
+	seg->seg_id = (uint32_t) (segno % per_id);
+}
+
+XLogSegNo
+seg_to_segno(const WALSegmentName *seg, uint32_t wal_segment_size)
+{
+	return (XLogSegNo) seg->log_id * segments_per_xlog_id(wal_segment_size) + seg->seg_id;
+}
+
+/* Name of the segment holding lsn; wal_segment_size 0 means 16 MB */
 void
 lsn_to_seg(XLogRecPtr lsn, uint32_t timeline, WALSegmentName *seg, uint32_t wal_segment_size)
 {
-	uint64_t segment_number;
-
 	if (seg == NULL)
 		return;
+	segno_to_seg(lsn_to_segno(lsn, wal_segment_size), timeline, wal_segment_size, seg);
+}
 
-	/* Default WAL segment size is 16MB if not specified */
-	if (wal_segment_size == 0)
-		wal_segment_size = 0x1000000;  /* 16MB */
+/* xlp_seg_size: offset 32 in XLogLongPageHeaderData */
+#define WAL_LONG_HDR_SIZE  40
+#define WAL_OFF_SEG_SIZE   32
 
-	/* Calculate segment number: LSN / WAL_SEGMENT_SIZE */
-	segment_number = lsn / wal_segment_size;
+static bool
+valid_segment_size(uint32_t size)
+{
+	return size != 0 && (size & (size - 1)) == 0 &&
+		   size >= (1U << 20) && size <= (1U << 30);
+}
 
-	/* Split into log_id and seg_id
-	 * In PostgreSQL 11+: segment number is 64-bit
-	 *   Upper 32 bits = log_id (0xFFFFFFFF00000000)
-	 *   Lower 8 bits of upper half + upper 24 bits of lower half = seg_id
-	 *
-	 * For simplicity, we use the traditional approach:
-	 *   log_id = segment_number / 0x100000000
-	 *   seg_id = segment_number % 0x100000000
-	 */
-	seg->timeline = timeline;
-	seg->log_id = (uint32_t)(segment_number / 0x100000000ULL);
-	seg->seg_id = (uint32_t)(segment_number % 0x100000000ULL);
+/*
+ * Segment size from xlp_seg_size of the first readable segment with a valid
+ * value (power of two in [1 MB, 1 GB]); 16 MB if there is none.
+ */
+uint32_t
+detect_wal_segment_size(const WALArchiveInfo *wal_info)
+{
+	char     seg_path[PATH_MAX];
+	char     seg_filename[32];
+	uint8_t  buf[WAL_LONG_HDR_SIZE];
+
+	if (wal_info == NULL)
+		return DEFAULT_WAL_SEGMENT_SIZE;
+
+	for (int i = 0; i < wal_info->segment_count; i++)
+	{
+		FILE    *fp;
+		size_t   n;
+		uint32_t size;
+
+		format_wal_filename(&wal_info->segments[i], seg_filename, sizeof(seg_filename));
+		path_join(seg_path, sizeof(seg_path), wal_info->archive_path, seg_filename);
+		fp = fopen(seg_path, "rb");
+		if (fp == NULL)
+			continue;
+		n = fread(buf, 1, sizeof(buf), fp);
+		fclose(fp);
+		if (n != sizeof(buf))
+			continue;
+
+		size = (uint32_t) buf[WAL_OFF_SEG_SIZE] |
+			   ((uint32_t) buf[WAL_OFF_SEG_SIZE + 1] << 8) |
+			   ((uint32_t) buf[WAL_OFF_SEG_SIZE + 2] << 16) |
+			   ((uint32_t) buf[WAL_OFF_SEG_SIZE + 3] << 24);
+		if (valid_segment_size(size))
+			return size;
+	}
+	return DEFAULT_WAL_SEGMENT_SIZE;
+}
+
+/* Segment size of the archive: detected at scan, or now if not set */
+uint32_t
+wal_archive_segment_size(const WALArchiveInfo *wal_info)
+{
+	if (wal_info != NULL && wal_info->segment_size != 0)
+		return wal_info->segment_size;
+	return detect_wal_segment_size(wal_info);
 }
 
 /*

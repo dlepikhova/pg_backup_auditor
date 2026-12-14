@@ -130,59 +130,6 @@ read_u64le(const uint8_t *buf, int off)
 #define WAL_MAXALIGN(n)  (((uint32_t)(n) + 7U) & ~7U)
 
 /*
- * detect_wal_segment_size
- *
- * Read xlp_seg_size from the first reachable WAL segment in the archive.
- * Returns the value if it is a valid power-of-two in [1 MB, 1 GB].
- * Falls back to the standard 16 MB (0x1000000) if the archive is empty,
- * no segment file can be opened, or the stored value looks invalid.
- */
-static uint32_t
-detect_wal_segment_size(WALArchiveInfo *wal_info)
-{
-	char		seg_path[PATH_MAX];
-	char		seg_filename[32];
-	FILE	   *fp;
-	uint8_t		buf[WAL_LONG_HDR_SIZE];
-	uint32_t	seg_size;
-	int			i;
-
-	if (wal_info == NULL || wal_info->segment_count == 0)
-		return 0x1000000;	/* default 16 MB */
-
-	for (i = 0; i < wal_info->segment_count; i++)
-	{
-		format_wal_filename(&wal_info->segments[i], seg_filename,
-							sizeof(seg_filename));
-		path_join(seg_path, sizeof(seg_path),
-				  wal_info->archive_path, seg_filename);
-
-		fp = fopen(seg_path, "rb");
-		if (fp == NULL)
-			continue;
-
-		if (fread(buf, 1, sizeof(buf), fp) == sizeof(buf))
-		{
-			fclose(fp);
-			seg_size = read_u32le(buf, WAL_OFF_SEG_SIZE);
-			/* Accept only a power-of-two in [1 MB, 1 GB] */
-			if (seg_size != 0 &&
-				(seg_size & (seg_size - 1)) == 0 &&
-				seg_size >= (1U << 20) &&
-				seg_size <= (1U << 30))
-			{
-				return seg_size;
-			}
-			/* Bad value — try next segment */
-		}
-		else
-			fclose(fp);
-	}
-
-	return 0x1000000;	/* fallback */
-}
-
-/*
  * Read and validate the XLogLongPageHeaderData from one WAL segment,
  * plus CRC32C of the first XLogRecord if it fits in the read buffer.
  * Returns true if everything looks valid.
@@ -628,58 +575,42 @@ static void free_wal_gaps(WALGap *gaps);
  * Returns a linked list of WALGap structs (or NULL if no gaps / nothing to
  * check).  Caller must free with free_wal_gaps().
  */
-WALGap*
+static WALGap*
 find_wal_gaps(WALArchiveInfo *wal_info)
 {
-	WALGap *gaps = NULL;
-	WALGap *last_gap = NULL;
-	int     i;
+	WALGap  *gaps = NULL;
+	WALGap  *last_gap = NULL;
+	int      i;
+	uint32_t seg_size;
 
 	if (wal_info == NULL || wal_info->segments == NULL ||
 		wal_info->segment_count < 2)
 		return NULL;
 
+	seg_size = wal_archive_segment_size(wal_info);
+
 	for (i = 0; i < wal_info->segment_count - 1; i++)
 	{
 		WALSegmentName *cur = &wal_info->segments[i];
 		WALSegmentName *nxt = &wal_info->segments[i + 1];
+		XLogSegNo       cur_no, nxt_no;
 
 		/* Timeline switch — not a gap */
 		if (cur->timeline != nxt->timeline)
 			continue;
 
-		/* Compute what the consecutive next segment should be */
-		uint32_t exp_log = cur->log_id;
-		uint32_t exp_seg = cur->seg_id + 1;
-
-		if (exp_seg == 0)   /* seg_id wrapped */
-			exp_log++;
-
-		/* Consecutive — no gap */
-		if (nxt->log_id == exp_log && nxt->seg_id == exp_seg)
+		cur_no = seg_to_segno(cur, seg_size);
+		nxt_no = seg_to_segno(nxt, seg_size);
+		if (nxt_no <= cur_no + 1)
 			continue;
 
-		/* Gap detected: missing range is [exp_log/exp_seg .. nxt-1] */
+		/* Gap: missing range is [cur + 1 .. nxt - 1] */
 		WALGap *gap = calloc(1, sizeof(WALGap));
 		if (gap == NULL)
 			break;
 
-		gap->start.timeline = cur->timeline;
-		gap->start.log_id   = exp_log;
-		gap->start.seg_id   = exp_seg;
-
-		gap->end.timeline   = nxt->timeline;
-		if (nxt->seg_id == 0)
-		{
-			gap->end.log_id = nxt->log_id - 1;
-			gap->end.seg_id = UINT32_MAX;
-		}
-		else
-		{
-			gap->end.log_id = nxt->log_id;
-			gap->end.seg_id = nxt->seg_id - 1;
-		}
-
+		segno_to_seg(cur_no + 1, cur->timeline, seg_size, &gap->start);
+		segno_to_seg(nxt_no - 1, cur->timeline, seg_size, &gap->end);
 		gap->next = NULL;
 
 		if (last_gap == NULL)
@@ -799,6 +730,29 @@ segment_exists_in_archive(WALSegmentName *seg, WALArchiveInfo *wal_info)
 }
 
 /*
+ * Segments a backup needs: from start_lsn (or redo_lsn, if it lies in an
+ * earlier segment: START WAL LOCATION from backup_label is the oldest WAL
+ * location recovery reads) to stop_lsn.  last < first if stop_lsn precedes
+ * the start.
+ */
+static void
+backup_segno_range(const BackupInfo *backup, uint32_t seg_size,
+				   XLogSegNo *first, XLogSegNo *last)
+{
+	XLogRecPtr start = backup->start_lsn;
+
+	if (backup->redo_lsn != 0 &&
+		lsn_to_segno(backup->redo_lsn, seg_size) < lsn_to_segno(start, seg_size))
+	{
+		start = backup->redo_lsn;
+		log_debug("Backup %s: redo_lsn precedes start_lsn by a segment "
+				  "— extending WAL range to redo segment", backup->backup_id);
+	}
+	*first = lsn_to_segno(start, seg_size);
+	*last = lsn_to_segno(backup->stop_lsn, seg_size);
+}
+
+/*
  * Check if required WAL segments are available for backup
  */
 ValidationResult*
@@ -834,39 +788,11 @@ check_wal_availability(BackupInfo *backup, WALArchiveInfo *wal_info)
 		return result;
 	}
 
-	/* Detect segment size from the archive; fall back to 16 MB if unavailable. */
-	uint32_t seg_size = detect_wal_segment_size(wal_info);
+	uint32_t  seg_size = wal_archive_segment_size(wal_info);
+	XLogSegNo first, last;
 
-	/* Convert LSNs to segment names.
-	 *
-	 * Use redo_lsn as the effective start when it falls in an earlier segment
-	 * than start_lsn.  redo_lsn is parsed from database/backup_label
-	 * (START WAL LOCATION) and represents the oldest WAL location needed for
-	 * recovery.  If it precedes start_lsn across a segment boundary the
-	 * additional segment must also be present in the archive.
-	 */
-	{
-		XLogRecPtr eff_start = backup->start_lsn;
-
-		if (backup->redo_lsn != 0 && backup->redo_lsn < backup->start_lsn)
-		{
-			WALSegmentName redo_seg, chk_seg;
-
-			lsn_to_seg(backup->redo_lsn,  backup->timeline, &redo_seg, seg_size);
-			lsn_to_seg(backup->start_lsn, backup->timeline, &chk_seg,  seg_size);
-
-			if (redo_seg.log_id < chk_seg.log_id ||
-				(redo_seg.log_id == chk_seg.log_id &&
-				 redo_seg.seg_id  < chk_seg.seg_id))
-			{
-				eff_start = backup->redo_lsn;
-				log_debug("Backup %s: redo_lsn precedes start_lsn by a segment "
-						  "— extending WAL range to redo segment",
-						  backup->backup_id);
-			}
-		}
-		lsn_to_seg(eff_start, backup->timeline, &start_seg, seg_size);
-	}
+	backup_segno_range(backup, seg_size, &first, &last);
+	lsn_to_seg(backup->start_lsn, backup->timeline, &start_seg, seg_size);
 	lsn_to_seg(backup->stop_lsn, backup->timeline, &stop_seg, seg_size);
 
 	log_debug("Checking WAL availability for backup %s", backup->backup_id);
@@ -877,60 +803,18 @@ check_wal_availability(BackupInfo *backup, WALArchiveInfo *wal_info)
 	log_debug("  Stop LSN:  %s (timeline=%u, log=%08X, seg=%08X)",
 			  lsn_buf, stop_seg.timeline, stop_seg.log_id, stop_seg.seg_id);
 
-	/* Check all segments from start to stop */
-	current_seg = start_seg;
-
-	while (current_seg.log_id < stop_seg.log_id ||
-		   (current_seg.log_id == stop_seg.log_id && current_seg.seg_id <= stop_seg.seg_id))
+	for (XLogSegNo segno = first; segno <= last; segno++)
 	{
-		if (!segment_exists_in_archive(&current_seg, wal_info))
-		{
-			missing_count++;
+		segno_to_seg(segno, backup->timeline, seg_size, &current_seg);
+		if (segment_exists_in_archive(&current_seg, wal_info))
+			continue;
 
-			/* Add error message */
-			snprintf(msg_buf, sizeof(msg_buf),
-					 "Missing WAL segment: %08X%08X%08X",
-					 current_seg.timeline, current_seg.log_id, current_seg.seg_id);
-			{
-				char **tmp = realloc(result->errors,
-									 (result->error_count + 1) * sizeof(char *));
-				if (tmp != NULL)
-				{
-					result->errors = tmp;
-					result->errors[result->error_count] = strdup(msg_buf);
-					result->error_count++;
-				}
-			}
-
-			log_warning("%s", msg_buf);
-		}
-
-		/* Move to next segment */
-		current_seg.seg_id++;
-
-		/* Handle seg_id overflow */
-		if (current_seg.seg_id == 0)
-		{
-			current_seg.log_id++;
-		}
-
-		/* Safety check: prevent infinite loop */
-		if (current_seg.log_id > stop_seg.log_id + 1)
-		{
-			snprintf(msg_buf, sizeof(msg_buf),
-					 "WAL range check aborted: too many segments");
-			{
-				char **tmp = realloc(result->errors,
-									 (result->error_count + 1) * sizeof(char *));
-				if (tmp != NULL)
-				{
-					result->errors = tmp;
-					result->errors[result->error_count] = strdup(msg_buf);
-					result->error_count++;
-				}
-			}
-			break;
-		}
+		missing_count++;
+		snprintf(msg_buf, sizeof(msg_buf),
+				 "Missing WAL segment: %08X%08X%08X",
+				 current_seg.timeline, current_seg.log_id, current_seg.seg_id);
+		add_error(result, msg_buf);
+		log_warning("%s", msg_buf);
 	}
 
 	/* Set final status */
@@ -984,6 +868,7 @@ check_wal_headers(BackupInfo *backup, WALArchiveInfo *wal_info)
 	char				seg_path[PATH_MAX];
 	int					checked = 0;
 	uint32_t			seg_size;
+	XLogSegNo			first, last;
 
 	if (backup == NULL || wal_info == NULL)
 		return NULL;
@@ -997,28 +882,10 @@ check_wal_headers(BackupInfo *backup, WALArchiveInfo *wal_info)
 	if (backup->start_lsn == 0 && backup->stop_lsn == 0)
 		return result;  /* No LSN info — nothing to check */
 
-	/* Detect segment size from the archive; fall back to 16 MB if unavailable. */
-	seg_size = detect_wal_segment_size(wal_info);
-
-	/* Use redo_lsn as effective start when it falls in an earlier segment */
-	{
-		XLogRecPtr eff_start = backup->start_lsn;
-
-		if (backup->redo_lsn != 0 && backup->redo_lsn < backup->start_lsn)
-		{
-			WALSegmentName redo_seg, chk_seg;
-
-			lsn_to_seg(backup->redo_lsn,  backup->timeline, &redo_seg, seg_size);
-			lsn_to_seg(backup->start_lsn, backup->timeline, &chk_seg,  seg_size);
-
-			if (redo_seg.log_id < chk_seg.log_id ||
-				(redo_seg.log_id == chk_seg.log_id &&
-				 redo_seg.seg_id  < chk_seg.seg_id))
-				eff_start = backup->redo_lsn;
-		}
-		lsn_to_seg(eff_start,         backup->timeline, &start_seg, seg_size);
-	}
-	lsn_to_seg(backup->stop_lsn,  backup->timeline, &stop_seg,  seg_size);
+	seg_size = wal_archive_segment_size(wal_info);
+	backup_segno_range(backup, seg_size, &first, &last);
+	segno_to_seg(first, backup->timeline, seg_size, &start_seg);
+	segno_to_seg(last, backup->timeline, seg_size, &stop_seg);
 
 	log_debug("Checking WAL headers for backup %s "
 			  "(segments %08X%08X%08X .. %08X%08X%08X)",
@@ -1026,25 +893,17 @@ check_wal_headers(BackupInfo *backup, WALArchiveInfo *wal_info)
 			  start_seg.timeline, start_seg.log_id, start_seg.seg_id,
 			  stop_seg.timeline,  stop_seg.log_id,  stop_seg.seg_id);
 
-	cur = start_seg;
-	while (cur.log_id < stop_seg.log_id ||
-		   (cur.log_id == stop_seg.log_id && cur.seg_id <= stop_seg.seg_id))
+	for (XLogSegNo segno = first; segno <= last; segno++)
 	{
+		segno_to_seg(segno, backup->timeline, seg_size, &cur);
 		format_wal_filename(&cur, seg_filename, sizeof(seg_filename));
 		path_join(seg_path, sizeof(seg_path),
 				  wal_info->archive_path, seg_filename);
 
 		if (file_exists(seg_path))
 		{
-			/*
-			 * Expected page address = segment_number * segment_size
-			 * where segment_number = log_id * 2^32 + seg_id
-			 */
-			uint64_t expected_pageaddr =
-				((uint64_t)cur.log_id * 0x100000000ULL + (uint64_t)cur.seg_id)
-				* (uint64_t)seg_size;
-
-			int errors_before = result->error_count;
+			uint64_t expected_pageaddr = segno_to_lsn(segno, seg_size);
+			int      errors_before = result->error_count;
 
 			validate_wal_segment_header(seg_path, seg_filename,
 										backup->timeline, expected_pageaddr,
@@ -1060,14 +919,6 @@ check_wal_headers(BackupInfo *backup, WALArchiveInfo *wal_info)
 			checked++;
 		}
 		/* Missing segments are skipped — check_wal_availability reports them */
-
-		cur.seg_id++;
-		if (cur.seg_id == 0)
-			cur.log_id++;
-
-		/* Safety: break if we somehow overshoot */
-		if (cur.log_id > stop_seg.log_id + 1)
-			break;
 	}
 
 	if (result->error_count == 0)
@@ -1287,14 +1138,13 @@ check_wal_restore_chain_filtered(BackupInfo *backups, WALArchiveInfo *wal_info,
 		info->last = arr[n - 1];
 	}
 
-	/* Detect segment size from the archive; fall back to 16 MB if unavailable. */
-	seg_size = detect_wal_segment_size(wal_info);
+	seg_size = wal_archive_segment_size(wal_info);
 
 	for (i = 0; i < n - 1; i++)
 	{
 		BackupInfo     *prev = arr[i];
 		BackupInfo     *next = arr[i + 1];
-		WALSegmentName	stop_seg, start_seg, cur;
+		WALSegmentName	cur;
 
 		if (prev->timeline != next->timeline)
 		{
@@ -1309,8 +1159,7 @@ check_wal_restore_chain_filtered(BackupInfo *backups, WALArchiveInfo *wal_info,
 			 * The switch LSN is read from next->timeline's history file.
 			 */
 			XLogRecPtr		switch_lsn;
-			WALSegmentName	prev_stop_seg, switch_seg_old, switch_seg_new,
-							next_start_seg, bridge_cur;
+			XLogSegNo		prev_stop_no, switch_no, next_start_no;
 			char			lsn_sw[32];
 
 			if (!parse_history_switchpoint(wal_info->archive_path,
@@ -1329,25 +1178,19 @@ check_wal_restore_chain_filtered(BackupInfo *backups, WALArchiveInfo *wal_info,
 			}
 
 			format_lsn(switch_lsn, lsn_sw, sizeof(lsn_sw));
-			lsn_to_seg(prev->stop_lsn,  prev->timeline, &prev_stop_seg,  seg_size);
-			lsn_to_seg(switch_lsn,      prev->timeline, &switch_seg_old, seg_size);
-			lsn_to_seg(switch_lsn,      next->timeline, &switch_seg_new, seg_size);
-			lsn_to_seg(next->start_lsn, next->timeline, &next_start_seg, seg_size);
+			prev_stop_no  = lsn_to_segno(prev->stop_lsn, seg_size);
+			switch_no     = lsn_to_segno(switch_lsn, seg_size);
+			next_start_no = lsn_to_segno(next->start_lsn, seg_size);
 
 			/* --- 1. Pre-switch bridge on prev->timeline ---
-			 * Range: [prev_stop_seg+1, switch_seg_old]  (inclusive) */
-			bridge_cur = prev_stop_seg;
-			bridge_cur.seg_id++;
-			if (bridge_cur.seg_id == 0) bridge_cur.log_id++;
-
-			while (bridge_cur.log_id < switch_seg_old.log_id ||
-				   (bridge_cur.log_id == switch_seg_old.log_id &&
-					bridge_cur.seg_id <= switch_seg_old.seg_id))
+			 * Range: [prev stop segment + 1, switch segment]  (inclusive) */
+			for (XLogSegNo segno = prev_stop_no + 1; segno <= switch_no; segno++)
 			{
-				if (!segment_exists_in_archive(&bridge_cur, wal_info))
+				segno_to_seg(segno, prev->timeline, seg_size, &cur);
+				if (!segment_exists_in_archive(&cur, wal_info))
 				{
 					char seg_fname[32];
-					format_wal_filename(&bridge_cur, seg_fname, sizeof(seg_fname));
+					format_wal_filename(&cur, seg_fname, sizeof(seg_fname));
 					format_lsn(prev->stop_lsn, lsn_a, sizeof(lsn_a));
 					snprintf(msg, sizeof(msg),
 							 "WAL cross-timeline chain broken: backup %s "
@@ -1359,27 +1202,19 @@ check_wal_restore_chain_filtered(BackupInfo *backups, WALArchiveInfo *wal_info,
 					add_error(result, msg);
 					chain_errors++;
 				}
-				bridge_cur.seg_id++;
-				if (bridge_cur.seg_id == 0) bridge_cur.log_id++;
-				if (bridge_cur.log_id > switch_seg_old.log_id + 1) break;
 			}
 
 			/* --- 2. Post-switch bridge on next->timeline ---
-			 * Range: [switch_seg_new+1, next_start_seg-1]  (exclusive next.start)
+			 * Range: [switch segment + 1, next start segment - 1]
 			 * Empty when switch and next.start fall in the same or adjacent
 			 * segment. */
-			bridge_cur = switch_seg_new;
-			bridge_cur.seg_id++;
-			if (bridge_cur.seg_id == 0) bridge_cur.log_id++;
-
-			while (bridge_cur.log_id < next_start_seg.log_id ||
-				   (bridge_cur.log_id == next_start_seg.log_id &&
-					bridge_cur.seg_id < next_start_seg.seg_id))
+			for (XLogSegNo segno = switch_no + 1; segno < next_start_no; segno++)
 			{
-				if (!segment_exists_in_archive(&bridge_cur, wal_info))
+				segno_to_seg(segno, next->timeline, seg_size, &cur);
+				if (!segment_exists_in_archive(&cur, wal_info))
 				{
 					char seg_fname[32];
-					format_wal_filename(&bridge_cur, seg_fname, sizeof(seg_fname));
+					format_wal_filename(&cur, seg_fname, sizeof(seg_fname));
 					format_lsn(next->start_lsn, lsn_b, sizeof(lsn_b));
 					snprintf(msg, sizeof(msg),
 							 "WAL cross-timeline chain broken: backup %s "
@@ -1390,36 +1225,20 @@ check_wal_restore_chain_filtered(BackupInfo *backups, WALArchiveInfo *wal_info,
 					add_error(result, msg);
 					chain_errors++;
 				}
-				bridge_cur.seg_id++;
-				if (bridge_cur.seg_id == 0) bridge_cur.log_id++;
-				if (bridge_cur.log_id > next_start_seg.log_id + 1) break;
 			}
 
 			continue;
 		}
 
-		lsn_to_seg(prev->stop_lsn,  prev->timeline, &stop_seg,  seg_size);
-		lsn_to_seg(next->start_lsn, next->timeline, &start_seg, seg_size);
-
 		/*
-		 * Bridge starts one segment after prev's stop segment.
-		 * Bridge ends one segment before next's start segment.
-		 * If bridge_start >= start_seg the backups are adjacent — nothing
-		 * to bridge.
+		 * Bridge: from one segment after prev's stop segment to one segment
+		 * before next's start segment; empty if the backups are adjacent or
+		 * overlap.
 		 */
-		cur = stop_seg;
-		cur.seg_id++;
-		if (cur.seg_id == 0)
-			cur.log_id++;
-
-		if (cur.log_id > start_seg.log_id ||
-			(cur.log_id == start_seg.log_id && cur.seg_id >= start_seg.seg_id))
-			continue;	/* adjacent or overlapping — no bridge gap possible */
-
-		/* Iterate over bridge range and report any missing segment */
-		while (cur.log_id < start_seg.log_id ||
-			   (cur.log_id == start_seg.log_id && cur.seg_id < start_seg.seg_id))
+		for (XLogSegNo segno = lsn_to_segno(prev->stop_lsn, seg_size) + 1;
+			 segno < lsn_to_segno(next->start_lsn, seg_size); segno++)
 		{
+			segno_to_seg(segno, prev->timeline, seg_size, &cur);
 			if (!segment_exists_in_archive(&cur, wal_info))
 			{
 				char seg_filename[32];
@@ -1437,14 +1256,6 @@ check_wal_restore_chain_filtered(BackupInfo *backups, WALArchiveInfo *wal_info,
 				add_error(result, msg);
 				chain_errors++;
 			}
-
-			cur.seg_id++;
-			if (cur.seg_id == 0)
-				cur.log_id++;
-
-			/* Safety: prevent runaway loop on malformed input */
-			if (cur.log_id > start_seg.log_id + 1)
-				break;
 		}
 	}
 
@@ -1456,15 +1267,12 @@ check_wal_restore_chain_filtered(BackupInfo *backups, WALArchiveInfo *wal_info,
 	for (i = 1; i < n - 1; i++)
 	{
 		BackupInfo     *mid = arr[i];
-		WALSegmentName	first_seg, last_seg, cur;
+		WALSegmentName	cur;
 
-		lsn_to_seg(mid->start_lsn, mid->timeline, &first_seg, seg_size);
-		lsn_to_seg(mid->stop_lsn,  mid->timeline, &last_seg,  seg_size);
-
-		cur = first_seg;
-		while (cur.log_id < last_seg.log_id ||
-			   (cur.log_id == last_seg.log_id && cur.seg_id <= last_seg.seg_id))
+		for (XLogSegNo segno = lsn_to_segno(mid->start_lsn, seg_size);
+			 segno <= lsn_to_segno(mid->stop_lsn, seg_size); segno++)
 		{
+			segno_to_seg(segno, mid->timeline, seg_size, &cur);
 			if (!segment_exists_in_archive(&cur, wal_info))
 			{
 				char seg_filename[32];
@@ -1480,14 +1288,6 @@ check_wal_restore_chain_filtered(BackupInfo *backups, WALArchiveInfo *wal_info,
 				add_error(result, msg);
 				chain_errors++;
 			}
-
-			cur.seg_id++;
-			if (cur.seg_id == 0)
-				cur.log_id++;
-
-			/* Safety: prevent runaway loop on malformed input */
-			if (cur.log_id > last_seg.log_id + 1)
-				break;
 		}
 	}
 
@@ -1513,9 +1313,8 @@ check_wal_restore_chain_filtered(BackupInfo *backups, WALArchiveInfo *wal_info,
  * file — something that check_wal_headers() misses for segments that fall
  * between backups.
  *
- * For each segment the expected page address is:
- *   (log_id * 2^32 + seg_id) * seg_size
- * where seg_size is auto-detected from the first readable segment header.
+ * For each segment the expected page address is the start LSN of its segment
+ * number, with the segment size of the archive.
  *
  * Per-record CRC validation is also run on each segment whose page header
  * passes cleanly.
@@ -1537,8 +1336,7 @@ check_wal_archive_headers(WALArchiveInfo *wal_info)
 
 	result->status = BACKUP_STATUS_OK;
 
-	/* Detect segment size from the archive; fall back to 16 MB if unavailable. */
-	uint32_t seg_size = detect_wal_segment_size(wal_info);
+	uint32_t seg_size = wal_archive_segment_size(wal_info);
 
 	for (i = 0; i < wal_info->segment_count; i++)
 	{
@@ -1551,9 +1349,7 @@ check_wal_archive_headers(WALArchiveInfo *wal_info)
 		if (!file_exists(seg_path))
 			continue;
 
-		uint64_t expected_pageaddr =
-			((uint64_t)seg->log_id * 0x100000000ULL + (uint64_t)seg->seg_id)
-			* (uint64_t)seg_size;
+		uint64_t expected_pageaddr = segno_to_lsn(seg_to_segno(seg, seg_size), seg_size);
 
 		int errors_before = result->error_count;
 
