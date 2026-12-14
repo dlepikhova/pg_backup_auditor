@@ -2358,6 +2358,198 @@ START_TEST(test_seg_size_1mb_headers)
 }
 END_TEST
 
+/* ======================================================================
+ * Segments past 4 GB of WAL
+ *
+ * PostgreSQL names a segment by its number split by the segments per 4 GB
+ * (256 for 16 MB): LSN 2/FE000028 lies in 0000000100000002000000FE, and
+ * after 0000000100000002000000FF comes 000000010000000300000000.
+ * ====================================================================== */
+
+/* Archive in dir with real segment files for the given LSNs */
+static WALArchiveInfo *
+make_archive_at(const char *dir, const XLogRecPtr *lsns, int n, uint32_t seg_size)
+{
+	char           seg_path[PATH_MAX];
+	char           name[32];
+	WALSegmentName seg;
+
+	mkdir(dir, 0755);
+	for (int i = 0; i < n; i++)
+	{
+		lsn_to_seg(lsns[i], 1, &seg, seg_size);
+		format_wal_filename(&seg, name, sizeof(name));
+		TEST_SNPRINTF(seg_path, "%s/%s", dir, name);
+		write_wal_seg_with_size(seg_path, 1,
+								segno_to_lsn(lsn_to_segno(lsns[i], seg_size), seg_size),
+								seg_size);
+	}
+	return scan_wal_archive(dir);
+}
+
+static void
+remove_dir(const char *dir)
+{
+	char cmd[PATH_MAX + 8];
+
+	TEST_SNPRINTF(cmd, "rm -rf %s", dir);
+	TEST_SYSTEM(cmd);
+}
+
+static bool
+has_message(const ValidationResult *r, const char *text)
+{
+	for (int i = 0; i < r->error_count; i++)
+		if (strstr(r->errors[i], text) != NULL)
+			return true;
+	return false;
+}
+
+/* Backup across the 2/FF -> 3/00 boundary with 16 MB segments, archive complete */
+START_TEST(test_above_4gb_complete)
+{
+	char              dir[64];
+	const XLogRecPtr  lsns[] = {0x2FE000000ULL, 0x2FF000000ULL,
+								0x300000000ULL, 0x301000000ULL};
+	WALArchiveInfo   *wi;
+	BackupInfo        bi;
+	ValidationResult *checks[4];
+
+	TEST_SNPRINTF(dir, "/tmp/pg_4gb_%d", (int)getpid());
+	wi = make_archive_at(dir, lsns, 4, 0x1000000);
+	ck_assert_ptr_nonnull(wi);
+	ck_assert_int_eq(wi->segment_count, 4);
+	ck_assert_uint_eq(wi->segment_size, 0x1000000);
+
+	memset(&bi, 0, sizeof(bi));
+	strcpy(bi.backup_id, "B4GB");
+	bi.timeline  = 1;
+	bi.start_lsn = 0x2FE000028ULL;
+	bi.stop_lsn  = 0x301000100ULL;
+
+	checks[0] = check_wal_availability(&bi, wi);
+	checks[1] = check_wal_headers(&bi, wi);
+	checks[2] = check_wal_continuity(wi);
+	checks[3] = check_wal_archive_headers(wi);
+	free_wal_archive_info(wi);
+	remove_dir(dir);
+
+	for (int i = 0; i < 4; i++)
+	{
+		ck_assert_ptr_nonnull(checks[i]);
+		ck_assert_msg(checks[i]->error_count == 0, "check %d: %s", i,
+					  checks[i]->error_count > 0 ? checks[i]->errors[0] : "");
+		free_validation_result(checks[i]);
+	}
+}
+END_TEST
+
+/* Missing 000000010000000300000000: reported by name, in the backup and the archive */
+START_TEST(test_above_4gb_missing_segment)
+{
+	char              dir[64];
+	const XLogRecPtr  lsns[] = {0x2FE000000ULL, 0x2FF000000ULL, 0x301000000ULL};
+	WALArchiveInfo   *wi;
+	BackupInfo        bi;
+	ValidationResult *avail, *cont;
+
+	TEST_SNPRINTF(dir, "/tmp/pg_4gbm_%d", (int)getpid());
+	wi = make_archive_at(dir, lsns, 3, 0x1000000);
+	ck_assert_ptr_nonnull(wi);
+
+	memset(&bi, 0, sizeof(bi));
+	strcpy(bi.backup_id, "B4GB");
+	bi.timeline  = 1;
+	bi.start_lsn = 0x2FE000028ULL;
+	bi.stop_lsn  = 0x301000100ULL;
+
+	avail = check_wal_availability(&bi, wi);
+	cont = check_wal_continuity(wi);
+	free_wal_archive_info(wi);
+	remove_dir(dir);
+
+	ck_assert_int_eq(avail->error_count, 1);
+	ck_assert(has_message(avail, "000000010000000300000000"));
+	ck_assert_int_eq(cont->error_count, 1);
+	ck_assert(has_message(cont, "missing segment 000000010000000300000000"));
+	free_validation_result(avail);
+	free_validation_result(cont);
+}
+END_TEST
+
+/* 1 MB segments: 4096 per 4 GB, ...00000000FFF is followed by ...0000000100000000 */
+START_TEST(test_above_4gb_1mb_segments)
+{
+	char              dir[64];
+	const XLogRecPtr  lsns[] = {0xFFE00000ULL, 0xFFF00000ULL,
+								0x100000000ULL, 0x100100000ULL};
+	WALArchiveInfo   *wi;
+	BackupInfo        bi;
+	ValidationResult *checks[4];
+
+	TEST_SNPRINTF(dir, "/tmp/pg_4gb1m_%d", (int)getpid());
+	wi = make_archive_at(dir, lsns, 4, 0x100000);
+	ck_assert_ptr_nonnull(wi);
+	ck_assert_uint_eq(wi->segment_size, 0x100000);
+	ck_assert_uint_eq(wi->segments[3].log_id, 1);
+	ck_assert_uint_eq(wi->segments[3].seg_id, 1);
+
+	memset(&bi, 0, sizeof(bi));
+	strcpy(bi.backup_id, "B1MB");
+	bi.timeline  = 1;
+	bi.start_lsn = 0xFFE00028ULL;
+	bi.stop_lsn  = 0x100100100ULL;
+
+	checks[0] = check_wal_availability(&bi, wi);
+	checks[1] = check_wal_headers(&bi, wi);
+	checks[2] = check_wal_continuity(wi);
+	checks[3] = check_wal_archive_headers(wi);
+	free_wal_archive_info(wi);
+	remove_dir(dir);
+
+	for (int i = 0; i < 4; i++)
+	{
+		ck_assert_ptr_nonnull(checks[i]);
+		ck_assert_msg(checks[i]->error_count == 0, "check %d: %s", i,
+					  checks[i]->error_count > 0 ? checks[i]->errors[0] : "");
+		free_validation_result(checks[i]);
+	}
+}
+END_TEST
+
+/* WAL between two backups on both sides of 3/0; then without 3/0 */
+START_TEST(test_above_4gb_restore_chain)
+{
+	char              dir[64];
+	const XLogRecPtr  all[] = {0x2FD000000ULL, 0x2FE000000ULL, 0x2FF000000ULL,
+							   0x300000000ULL, 0x301000000ULL};
+	const XLogRecPtr  holed[] = {0x2FD000000ULL, 0x2FE000000ULL, 0x2FF000000ULL,
+								 0x301000000ULL};
+	BackupInfo       *b2 = make_backup_node("B2", 1, 0x301000028ULL, 0x301000100ULL, NULL);
+	BackupInfo       *b1 = make_backup_node("B1", 1, 0x2FD000028ULL, 0x2FD000100ULL, b2);
+	WALArchiveInfo   *wi;
+	ValidationResult *ok, *broken;
+
+	TEST_SNPRINTF(dir, "/tmp/pg_4gbc_%d", (int)getpid());
+	wi = make_archive_at(dir, all, 5, 0x1000000);
+	ok = check_wal_restore_chain(b1, wi, NULL);
+	free_wal_archive_info(wi);
+	remove_dir(dir);
+
+	wi = make_archive_at(dir, holed, 4, 0x1000000);
+	broken = check_wal_restore_chain(b1, wi, NULL);
+	free_wal_archive_info(wi);
+	remove_dir(dir);
+	free_chain(b1);
+
+	ck_assert_int_eq(ok->error_count, 0);
+	ck_assert_int_eq(broken->error_count, 1);
+	ck_assert(has_message(broken, "missing bridge segment 000000010000000300000000"));
+	free_validation_result(ok);
+	free_validation_result(broken);
+}
+END_TEST
+
 /*
  * Test Suite
  */
@@ -2405,6 +2597,10 @@ wal_validator_suite(void)
 	tc_seg_size = tcase_create("seg_size");
 	tcase_add_test(tc_seg_size, test_seg_size_1mb_avail);
 	tcase_add_test(tc_seg_size, test_seg_size_1mb_headers);
+	tcase_add_test(tc_seg_size, test_above_4gb_complete);
+	tcase_add_test(tc_seg_size, test_above_4gb_missing_segment);
+	tcase_add_test(tc_seg_size, test_above_4gb_1mb_segments);
+	tcase_add_test(tc_seg_size, test_above_4gb_restore_chain);
 	suite_add_tcase(s, tc_seg_size);
 
 	/* Per-record CRC unit tests */

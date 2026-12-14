@@ -387,11 +387,12 @@ get_latest_wal_lsn(const WALArchiveInfo *wal_info, XLogRecPtr after_lsn,
 	/* We need to find the last segment that is >= after_lsn */
 	XLogRecPtr max_lsn = 0;
 	bool found = false;
+	uint32_t seg_size = wal_archive_segment_size(wal_info);
 
 	for (int i = 0; i < wal_info->segment_count; i++)
 	{
 		WALSegmentName *seg = &wal_info->segments[i];
-		XLogRecPtr seg_lsn = ((XLogRecPtr)seg->log_id << 32) | (seg->seg_id * 16 * 1024 * 1024);
+		XLogRecPtr seg_lsn = segno_to_lsn(seg_to_segno(seg, seg_size), seg_size);
 
 		if (seg_lsn > after_lsn)
 		{
@@ -418,15 +419,17 @@ is_wal_continuous_after_lsn(const WALArchiveInfo *wal_info, XLogRecPtr from_lsn)
 	if (wal_info == NULL || wal_info->segment_count == 0)
 		return false;
 
+	uint32_t seg_size = wal_archive_segment_size(wal_info);
+
 	/* Check if there's a segment starting at or shortly after from_lsn */
-	/* A segment at LSN X covers [X, X + 16MB) */
+	/* A segment at LSN X covers [X, X + segment size) */
 	for (int i = 0; i < wal_info->segment_count; i++)
 	{
 		WALSegmentName *seg = &wal_info->segments[i];
-		XLogRecPtr seg_lsn = ((XLogRecPtr)seg->log_id << 32) | (seg->seg_id * 16 * 1024 * 1024);
+		XLogRecPtr seg_lsn = segno_to_lsn(seg_to_segno(seg, seg_size), seg_size);
 
 		/* If we find a segment that covers from_lsn or is the next one */
-		if (seg_lsn <= from_lsn && seg_lsn + (16UL * 1024 * 1024) > from_lsn)
+		if (seg_lsn <= from_lsn && seg_lsn + seg_size > from_lsn)
 			return true;  /* Continuous from backup stop point */
 
 		if (seg_lsn > from_lsn)
@@ -436,8 +439,8 @@ is_wal_continuous_after_lsn(const WALArchiveInfo *wal_info, XLogRecPtr from_lsn)
 			if (i > 0)
 			{
 				WALSegmentName *prev = &wal_info->segments[i - 1];
-				XLogRecPtr prev_lsn = ((XLogRecPtr)prev->log_id << 32) | (prev->seg_id * 16 * 1024 * 1024);
-				if (prev_lsn + (16UL * 1024 * 1024) >= seg_lsn)
+				XLogRecPtr prev_lsn = segno_to_lsn(seg_to_segno(prev, seg_size), seg_size);
+				if (prev_lsn + seg_size >= seg_lsn)
 					return true;  /* No gap */
 			}
 			return false;  /* Gap detected */
