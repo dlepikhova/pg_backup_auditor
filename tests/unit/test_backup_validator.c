@@ -106,19 +106,19 @@ buf_crc32c(const uint8_t *buf, size_t len)
 	return ~crc;
 }
 
+/* st_mode values pg_probackup writes: regular file 0600, directory 0700 */
+#define MODE_REG 33152
+#define MODE_DIR 16832
+
 /*
- * Write a single-entry backup_content.control JSON line.
- *
- * path      - relative path inside database/
- * kind      - "reg" or "dir"
- * size      - file size (bytes)
- * crc       - CRC32C value to write
- * compress  - "none" or e.g. "zlib"
+ * Write a single-entry backup_content.control line in the format of
+ * pg_probackup's write_backup_filelist.  size is write_size (-1: unchanged
+ * since the parent), ext_num selects external_directories/externaldirN.
  */
 static void
-write_content_control(const char *bdir, const char *path,
-					  const char *kind, size_t size,
-					  uint32_t crc, const char *compress)
+write_content_entry(const char *bdir, const char *path, int mode,
+					long long size, uint32_t crc, const char *compress,
+					int ext_num)
 {
 	char ctrl_path[PATH_MAX];
 	FILE *fp;
@@ -128,12 +128,43 @@ write_content_control(const char *bdir, const char *path,
 	if (!fp) return;
 
 	fprintf(fp,
-			"{\"path\":\"%s\", \"size\":\"%zu\", \"kind\":\"%s\","
-			" \"mode\":\"384\", \"is_datafile\":\"0\", \"is_cfs\":\"0\","
-			" \"is_tde\":\"0\", \"crc\":\"%u\", \"compress_alg\":\"%s\","
-			" \"external_dir_num\":\"0\"}\n",
-			path, size, kind, crc, compress);
+			"{\"path\":\"%s\", \"size\":\"%lld\", \"mode\":\"%d\","
+			" \"is_datafile\":\"0\", \"is_cfs\":\"0\", \"crc\":\"%u\","
+			" \"compress_alg\":\"%s\", \"external_dir_num\":\"%d\","
+			" \"dbOid\":\"0\"}\n",
+			path, size, mode, crc, compress, ext_num);
 	fclose(fp);
+}
+
+static void
+write_content_control(const char *bdir, const char *path, int mode,
+					  long long size, uint32_t crc, const char *compress)
+{
+	write_content_entry(bdir, path, mode, size, crc, compress, 0);
+}
+
+/* Write data to database/<rel_path> of the test backup */
+static void
+write_db_file(const char *rel_path, const void *data, size_t len)
+{
+	char path[PATH_MAX];
+	char *slash;
+
+	TEST_SNPRINTF(path, "%s/database/%s", backup_dir, rel_path);
+	slash = strrchr(path, '/');
+	*slash = '\0';
+	make_dir(path);
+	*slash = '/';
+	write_file(path, data, len);
+}
+
+static bool
+has_text(char **msgs, int count, const char *text)
+{
+	for (int i = 0; i < count; i++)
+		if (strstr(msgs[i], text) != NULL)
+			return true;
+	return false;
 }
 
 static void
@@ -236,7 +267,7 @@ START_TEST(test_full_backup_file_ok)
 	TEST_SNPRINTF(file_path, "%s/1234", db_base);
 	write_file(file_path, data, sizeof(data));
 
-	write_content_control(backup_dir, "base/1/1234", "reg",
+	write_content_control(backup_dir, "base/1/1234", MODE_REG,
 						  sizeof(data), crc, "none");
 
 	BackupInfo       info = make_backup_info(BACKUP_TYPE_FULL);
@@ -260,7 +291,7 @@ START_TEST(test_full_backup_missing_file)
 	make_dir(db_base);
 	/* Do NOT create the data file */
 
-	write_content_control(backup_dir, "base/1/9999", "reg",
+	write_content_control(backup_dir, "base/1/9999", MODE_REG,
 						  1024, 0xDEADBEEFU, "none");
 
 	BackupInfo       info = make_backup_info(BACKUP_TYPE_FULL);
@@ -276,23 +307,61 @@ START_TEST(test_full_backup_missing_file)
 END_TEST
 
 /* DELTA backup, file missing from local database/ → 0 errors (belongs to parent) */
-START_TEST(test_delta_backup_missing_file_ok)
+START_TEST(test_delta_backup_missing_file)
 {
 	setup_test_dirs();
 
 	char db_base[PATH_MAX];
 	TEST_SNPRINTF(db_base, "%s/database/base/1", backup_dir);
 	make_dir(db_base);
-	/* Do NOT create the data file */
+	/* Do NOT create the data file: size >= 0 means it was written here */
 
-	write_content_control(backup_dir, "base/1/9999", "reg",
+	write_content_control(backup_dir, "base/1/9999", MODE_REG,
 						  1024, 0xDEADBEEFU, "none");
 
 	BackupInfo       info = make_backup_info(BACKUP_TYPE_DELTA);
 	ValidationResult *res = check_backup_checksums(&info);
 
 	ck_assert_ptr_nonnull(res);
+	ck_assert_int_eq(res->error_count, 1);
+	ck_assert_ptr_nonnull(strstr(res->errors[0], "Missing file"));
+	free_validation_result(res);
+
+	teardown_test_dirs();
+}
+END_TEST
+
+/* size -1 in an incremental: unchanged since the parent, not stored → skipped */
+START_TEST(test_delta_unchanged_file_skipped)
+{
+	setup_test_dirs();
+	write_content_control(backup_dir, "base/1/9999", MODE_REG,
+						  -1, 0, "none");
+
+	BackupInfo       info = make_backup_info(BACKUP_TYPE_DELTA);
+	ValidationResult *res = check_backup_checksums(&info);
+
+	ck_assert_ptr_nonnull(res);
 	ck_assert_int_eq(res->error_count, 0);
+	free_validation_result(res);
+
+	teardown_test_dirs();
+}
+END_TEST
+
+/* size -1 in a FULL backup: metadata error */
+START_TEST(test_full_unchanged_size_error)
+{
+	setup_test_dirs();
+	write_content_control(backup_dir, "base/1/9999", MODE_REG,
+						  -1, 0, "none");
+
+	BackupInfo       info = make_backup_info(BACKUP_TYPE_FULL);
+	ValidationResult *res = check_backup_checksums(&info);
+
+	ck_assert_ptr_nonnull(res);
+	ck_assert_int_eq(res->error_count, 1);
+	ck_assert_ptr_nonnull(strstr(res->errors[0], "Invalid size -1"));
 	free_validation_result(res);
 
 	teardown_test_dirs();
@@ -314,7 +383,7 @@ START_TEST(test_crc_mismatch)
 	write_file(file_path, data, sizeof(data));
 
 	/* Write WRONG crc */
-	write_content_control(backup_dir, "base/1/5678", "reg",
+	write_content_control(backup_dir, "base/1/5678", MODE_REG,
 						  sizeof(data), 0xDEADBEEFU, "none");
 
 	BackupInfo       info = make_backup_info(BACKUP_TYPE_FULL);
@@ -345,7 +414,7 @@ START_TEST(test_size_mismatch)
 	write_file(file_path, data, sizeof(data));
 
 	/* Write WRONG size (actual is 3, stored claims 999) */
-	write_content_control(backup_dir, "base/1/3333", "reg",
+	write_content_control(backup_dir, "base/1/3333", MODE_REG,
 						  999, crc, "none");
 
 	BackupInfo       info = make_backup_info(BACKUP_TYPE_FULL);
@@ -370,7 +439,7 @@ START_TEST(test_zero_size_file_skipped)
 	make_dir(db_base);
 	/* Do NOT create the data file */
 
-	write_content_control(backup_dir, "base/1/7777", "reg",
+	write_content_control(backup_dir, "base/1/7777", MODE_REG,
 						  0, 0, "none");
 
 	BackupInfo       info = make_backup_info(BACKUP_TYPE_FULL);
@@ -399,7 +468,7 @@ START_TEST(test_pg_control_excluded)
 	write_file(file_path, data, sizeof(data));
 
 	/* Write deliberately wrong CRC */
-	write_content_control(backup_dir, "global/pg_control", "reg",
+	write_content_control(backup_dir, "global/pg_control", MODE_REG,
 						  sizeof(data), 0xDEADBEEFU, "none");
 
 	BackupInfo       info = make_backup_info(BACKUP_TYPE_FULL);
@@ -422,9 +491,9 @@ START_TEST(test_dir_entries_skipped)
 	TEST_SNPRINTF(db_base, "%s/database/base/1", backup_dir);
 	make_dir(db_base);
 
-	/* Write a "dir" kind entry — should be ignored */
-	write_content_control(backup_dir, "base/1", "dir",
-						  0, 0, "none");
+	/* Not a regular file by mode: skipped even with a non-zero size */
+	write_content_control(backup_dir, "base/1", MODE_DIR,
+						  4096, 0, "none");
 
 	BackupInfo       info = make_backup_info(BACKUP_TYPE_FULL);
 	ValidationResult *res = check_backup_checksums(&info);
@@ -437,29 +506,129 @@ START_TEST(test_dir_entries_skipped)
 }
 END_TEST
 
-/* Compressed file: CRC check skipped, only existence + size checked */
-START_TEST(test_compressed_file_skips_crc)
+/* Compressed file: crc covers the stored (compressed) bytes */
+START_TEST(test_compressed_file_crc)
 {
 	const uint8_t data[] = {0x1F, 0x8B, 0x08};  /* gzip magic bytes */
-	char          file_path[PATH_MAX];
 
 	setup_test_dirs();
+	write_db_file("base/1/2222", data, sizeof(data));
 
-	char db_base[PATH_MAX];
-	TEST_SNPRINTF(db_base, "%s/database/base/1", backup_dir);
-	make_dir(db_base);
-	TEST_SNPRINTF(file_path, "%s/2222", db_base);
-	write_file(file_path, data, sizeof(data));
-
-	/* compress_alg != "none", so CRC check is skipped */
-	write_content_control(backup_dir, "base/1/2222", "reg",
-						  sizeof(data), 0xDEADBEEFU, "zlib");
+	write_content_control(backup_dir, "base/1/2222", MODE_REG, sizeof(data),
+						  buf_crc32c(data, sizeof(data)), "zlib");
 
 	BackupInfo       info = make_backup_info(BACKUP_TYPE_FULL);
 	ValidationResult *res = check_backup_checksums(&info);
 
 	ck_assert_ptr_nonnull(res);
 	ck_assert_int_eq(res->error_count, 0);
+	free_validation_result(res);
+
+	write_content_control(backup_dir, "base/1/2222", MODE_REG, sizeof(data),
+						  0xDEADBEEFU, "zlib");
+	res = check_backup_checksums(&info);
+	ck_assert_int_eq(res->error_count, 1);
+	ck_assert_ptr_nonnull(strstr(res->errors[0], "CRC32C mismatch"));
+	free_validation_result(res);
+
+	teardown_test_dirs();
+}
+END_TEST
+
+/* external_dir_num N: file is under external_directories/externaldirN */
+START_TEST(test_external_dir_file)
+{
+	const uint8_t data[] = {0x10, 0x20};
+	char          path[PATH_MAX];
+
+	setup_test_dirs();
+	TEST_SNPRINTF(path, "%s/external_directories/externaldir2/conf", backup_dir);
+	make_dir(path);
+	TEST_SNPRINTF(path, "%s/external_directories/externaldir2/conf/app.conf",
+				  backup_dir);
+	write_file(path, data, sizeof(data));
+
+	write_content_entry(backup_dir, "conf/app.conf", MODE_REG, sizeof(data),
+						buf_crc32c(data, sizeof(data)), "none", 2);
+
+	BackupInfo       info = make_backup_info(BACKUP_TYPE_FULL);
+	ValidationResult *res = check_backup_checksums(&info);
+
+	ck_assert_ptr_nonnull(res);
+	ck_assert_int_eq(res->error_count, 0);
+	free_validation_result(res);
+
+	/* Same file under database/ only → missing */
+	remove(path);
+	write_db_file("conf/app.conf", data, sizeof(data));
+	res = check_backup_checksums(&info);
+	ck_assert_int_eq(res->error_count, 1);
+	ck_assert_ptr_nonnull(strstr(res->errors[0], "Missing file"));
+	free_validation_result(res);
+
+	teardown_test_dirs();
+}
+END_TEST
+
+/* pg_probackup 2.0.22-2.0.24 store CRC-32: CRC not compared, one warning */
+START_TEST(test_crc32_versions_skip_crc)
+{
+	const uint8_t data[] = {0xAA, 0xBB, 0xCC};
+
+	setup_test_dirs();
+	write_db_file("base/1/5678", data, sizeof(data));
+	write_content_control(backup_dir, "base/1/5678", MODE_REG,
+						  sizeof(data), 0xDEADBEEFU, "none");
+
+	BackupInfo info = make_backup_info(BACKUP_TYPE_FULL);
+	str_copy(info.tool_version, "2.0.23", sizeof(info.tool_version));
+	ValidationResult *res = check_backup_checksums(&info);
+
+	ck_assert_ptr_nonnull(res);
+	ck_assert_int_eq(res->error_count, 0);
+	ck_assert_int_eq(res->warning_count, 1);
+	ck_assert_ptr_nonnull(strstr(res->warnings[0], "CRC not verified"));
+	free_validation_result(res);
+
+	/* Size is still checked */
+	write_content_control(backup_dir, "base/1/5678", MODE_REG,
+						  999, 0xDEADBEEFU, "none");
+	res = check_backup_checksums(&info);
+	ck_assert_int_eq(res->error_count, 1);
+	ck_assert_ptr_nonnull(strstr(res->errors[0], "Size mismatch"));
+	free_validation_result(res);
+
+	/* 2.0.21 and 2.0.25 store CRC-32C */
+	write_content_control(backup_dir, "base/1/5678", MODE_REG,
+						  sizeof(data), 0xDEADBEEFU, "none");
+	str_copy(info.tool_version, "2.0.21", sizeof(info.tool_version));
+	res = check_backup_checksums(&info);
+	ck_assert(has_text(res->errors, res->error_count, "CRC32C mismatch"));
+	free_validation_result(res);
+	str_copy(info.tool_version, "2.0.25", sizeof(info.tool_version));
+	res = check_backup_checksums(&info);
+	ck_assert(has_text(res->errors, res->error_count, "CRC32C mismatch"));
+	free_validation_result(res);
+
+	teardown_test_dirs();
+}
+END_TEST
+
+/* Line without path/size/mode → error, not skipped */
+START_TEST(test_malformed_line)
+{
+	char path[PATH_MAX];
+
+	setup_test_dirs();
+	TEST_SNPRINTF(path, "%s/backup_content.control", backup_dir);
+	write_file(path, "{\"path\":\"base/1/1\", \"crc\":\"0\"}\n", 31);
+
+	BackupInfo       info = make_backup_info(BACKUP_TYPE_FULL);
+	ValidationResult *res = check_backup_checksums(&info);
+
+	ck_assert_ptr_nonnull(res);
+	ck_assert_int_eq(res->error_count, 1);
+	ck_assert_ptr_nonnull(strstr(res->errors[0], "line 1"));
 	free_validation_result(res);
 
 	teardown_test_dirs();
@@ -1636,13 +1805,18 @@ backup_validator_suite(void)
 	tcase_add_test(tc_chk, test_no_content_control);
 	tcase_add_test(tc_chk, test_full_backup_file_ok);
 	tcase_add_test(tc_chk, test_full_backup_missing_file);
-	tcase_add_test(tc_chk, test_delta_backup_missing_file_ok);
+	tcase_add_test(tc_chk, test_delta_backup_missing_file);
+	tcase_add_test(tc_chk, test_delta_unchanged_file_skipped);
+	tcase_add_test(tc_chk, test_full_unchanged_size_error);
 	tcase_add_test(tc_chk, test_crc_mismatch);
 	tcase_add_test(tc_chk, test_size_mismatch);
 	tcase_add_test(tc_chk, test_zero_size_file_skipped);
 	tcase_add_test(tc_chk, test_pg_control_excluded);
 	tcase_add_test(tc_chk, test_dir_entries_skipped);
-	tcase_add_test(tc_chk, test_compressed_file_skips_crc);
+	tcase_add_test(tc_chk, test_compressed_file_crc);
+	tcase_add_test(tc_chk, test_external_dir_file);
+	tcase_add_test(tc_chk, test_crc32_versions_skip_crc);
+	tcase_add_test(tc_chk, test_malformed_line);
 	suite_add_tcase(s, tc_chk);
 
 	TCase *tc_chain = tcase_create("validate_backup_chain");

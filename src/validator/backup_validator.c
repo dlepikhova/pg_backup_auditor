@@ -29,6 +29,7 @@
 #include <strings.h>
 #include <inttypes.h>
 #include <stdint.h>
+#include <sys/stat.h>
 
 /* Maximum steps when walking a backup chain (cycle / depth guard) */
 #define MAX_CHAIN_DEPTH 10000
@@ -637,14 +638,33 @@ json_get_string(const char *json, const char *key, char *out, size_t outsize)
 	return false;
 }
 
+
+/*
+ * pg_probackup 2.0.22-2.0.24 store traditional CRC-32 in backup_content.control,
+ * all other versions store CRC-32C.  Unknown version: assume CRC-32C.
+ */
+static bool
+probackup_crc_is_crc32c(const char *version)
+{
+	int major, minor, patch;
+
+	if (version == NULL || sscanf(version, "%d.%d.%d", &major, &minor, &patch) != 3)
+		return true;
+	return !(major == 2 && minor == 0 && patch >= 22 && patch <= 24);
+}
+
 /* ------------------------------------------------------------------ *
  * check_backup_checksums
  *
- * Parses backup_content.control (one JSON object per line) and verifies
- * for each regular file entry:
- *   1. File exists in the backup's database/ directory
- *   2. Size matches the stored "size" field
- *   3. CRC32C matches the stored "crc" field (uncompressed files only)
+ * Parses backup_content.control (one JSON object per line) and checks the
+ * regular files the way pg_probackup validate does:
+ *   - size -1 means unchanged since the parent: skipped in an incremental,
+ *     an error in a FULL backup;
+ *   - size 0: nothing stored;
+ *   - otherwise the file must exist with the stored size, and the CRC of
+ *     its bytes as stored (compressed or not) must match "crc".
+ * global/pg_control is checked for size only: its "crc" is the one from
+ * the control file itself, not of the file.
  *
  * Returns NULL if backup_content.control is absent (tool unsupported).
  * ------------------------------------------------------------------ */
@@ -652,14 +672,15 @@ ValidationResult*
 check_backup_checksums(BackupInfo *backup)
 {
 	char             content_path[PATH_MAX];
-	char             db_dir[PATH_MAX];
+	char             base_dir[PATH_MAX];
 	char             file_path[PATH_MAX];
-	FILE            *fp;
+	FILE           *fp;
 	char             line[8192];
 	ValidationResult *result;
 	char             msg[PATH_MAX + 128];
-	int              checked            = 0;
-	int              skipped_compressed = 0;
+	int              line_no = 0;
+	int              checked = 0;
+	bool             check_crc;
 
 	if (backup == NULL || backup->backup_path[0] == '\0')
 		return NULL;
@@ -674,8 +695,6 @@ check_backup_checksums(BackupInfo *backup)
 	if (fp == NULL)
 		return NULL;
 
-	path_join(db_dir, sizeof(db_dir), backup->backup_path, "database");
-
 	result = calloc(1, sizeof(ValidationResult));
 	if (result == NULL)
 	{
@@ -684,36 +703,83 @@ check_backup_checksums(BackupInfo *backup)
 	}
 	result->status = BACKUP_STATUS_OK;
 
+	check_crc = probackup_crc_is_crc32c(backup->tool_version);
+	if (!check_crc)
+	{
+		snprintf(msg, sizeof(msg),
+				 "CRC not verified: pg_probackup %s stores CRC-32, "
+				 "only presence and size of files are checked",
+				 backup->tool_version);
+		add_warning(result, msg);
+	}
+
 	while (fgets(line, sizeof(line), fp) != NULL)
 	{
-		char kind[16]           = {0};
-		char rel_path[PATH_MAX] = {0};
-		char size_str[32]       = {0};
-		char crc_str[32]        = {0};
-		char compress[32]       = {0};
+		char      rel_path[PATH_MAX] = {0};
+		char      size_str[32]       = {0};
+		char      mode_str[32]       = {0};
+		char      crc_str[32]        = {0};
+		char      ext_str[32]        = {0};
+		long long stored_size;
+		int       ext_num = 0;
 
-		if (!json_get_string(line, "kind", kind, sizeof(kind)))
-			continue;
-		if (strcmp(kind, "reg") != 0)
-			continue;
-
-		if (!json_get_string(line, "path", rel_path, sizeof(rel_path)))
-			continue;
-		if (!json_get_string(line, "size", size_str, sizeof(size_str)))
-			continue;
-		if (!json_get_string(line, "crc", crc_str, sizeof(crc_str)))
-			continue;
-		json_get_string(line, "compress_alg", compress, sizeof(compress));
-
-		path_join(file_path, sizeof(file_path), db_dir, rel_path);
-
-		/* Zero-size files are not stored physically by pg_probackup */
-		if (strcmp(size_str, "0") == 0)
+		line_no++;
+		if (line[0] == '\n' || line[0] == '\0')
 			continue;
 
-		/* Incremental backups: skip files that belong to a parent */
-		if (backup->type != BACKUP_TYPE_FULL && !file_exists(file_path))
+		if (!json_get_string(line, "path", rel_path, sizeof(rel_path)) ||
+			!json_get_string(line, "size", size_str, sizeof(size_str)) ||
+			!json_get_string(line, "mode", mode_str, sizeof(mode_str)))
+		{
+			snprintf(msg, sizeof(msg),
+					 "backup_content.control line %d: missing path, size "
+					 "or mode", line_no);
+			add_error(result, msg);
 			continue;
+		}
+
+		if (!S_ISREG((mode_t) strtoul(mode_str, NULL, 10)))
+			continue;
+
+		stored_size = strtoll(size_str, NULL, 10);
+
+		/* Unchanged since the parent backup, no data stored */
+		if (stored_size == -1)
+		{
+			if (backup->type == BACKUP_TYPE_FULL)
+			{
+				snprintf(msg, sizeof(msg),
+						 "Invalid size -1 for %s in backup_content.control "
+						 "of a FULL backup", rel_path);
+				add_error(result, msg);
+			}
+			continue;
+		}
+		if (stored_size == 0)
+			continue;
+		if (stored_size < 0)
+		{
+			snprintf(msg, sizeof(msg),
+					 "Invalid size %lld for %s in backup_content.control",
+					 stored_size, rel_path);
+			add_error(result, msg);
+			continue;
+		}
+
+		if (json_get_string(line, "external_dir_num", ext_str, sizeof(ext_str)))
+			ext_num = atoi(ext_str);
+
+		if (ext_num > 0)
+		{
+			char ext_dir[64];
+
+			snprintf(ext_dir, sizeof(ext_dir),
+					 "external_directories/externaldir%d", ext_num);
+			path_join(base_dir, sizeof(base_dir), backup->backup_path, ext_dir);
+		}
+		else
+			path_join(base_dir, sizeof(base_dir), backup->backup_path, "database");
+		path_join(file_path, sizeof(file_path), base_dir, rel_path);
 
 		if (!file_exists(file_path))
 		{
@@ -722,31 +788,32 @@ check_backup_checksums(BackupInfo *backup)
 			continue;
 		}
 
-		/* Size check */
 		{
-			off_t stored_size = (off_t) strtoull(size_str, NULL, 10);
 			off_t actual_size = get_file_size(file_path);
-			if (actual_size != stored_size)
+
+			if (actual_size != (off_t) stored_size)
 			{
 				snprintf(msg, sizeof(msg),
 						 "Size mismatch for %s: stored=%lld, actual=%lld",
-						 rel_path,
-						 (long long)stored_size, (long long)actual_size);
+						 rel_path, stored_size, (long long) actual_size);
 				add_error(result, msg);
 				continue;
 			}
 		}
 
-		/* CRC32C check (uncompressed files only).
-		 * global/pg_control is modified by pg_probackup after writing
-		 * backup_content.control, so its stored CRC never matches. */
-		if (strcmp(rel_path, "global/pg_control") == 0)
+		checked++;
+
+		if (!check_crc || (ext_num == 0 && strcmp(rel_path, "global/pg_control") == 0))
+			continue;
+
+		if (!json_get_string(line, "crc", crc_str, sizeof(crc_str)))
 		{
-			checked++;
+			snprintf(msg, sizeof(msg),
+					 "No crc for %s in backup_content.control", rel_path);
+			add_error(result, msg);
 			continue;
 		}
 
-		if (strcmp(compress, "none") == 0 || compress[0] == '\0')
 		{
 			uint32_t stored_crc = (uint32_t) strtoul(crc_str, NULL, 10);
 			uint32_t actual_crc = 0;
@@ -768,19 +835,12 @@ check_backup_checksums(BackupInfo *backup)
 				add_error(result, msg);
 			}
 		}
-		else
-		{
-			skipped_compressed++;
-		}
-
-		checked++;
 	}
 
 	fclose(fp);
 
-	log_debug("Checksum check: %d files verified, %d compressed skipped, "
-			  "%d errors",
-			  checked, skipped_compressed, result->error_count);
+	log_debug("Checksum check: %d files verified, %d errors",
+			  checked, result->error_count);
 
 	return result;
 }
