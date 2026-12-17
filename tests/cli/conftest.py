@@ -52,7 +52,9 @@ def probackup_catalog(tmp_path):
 
     Each backup is (backup_id, mode, status) or a dict with extra
     backup.control keys, e.g. {"id": "B", "mode": "PAGE", "status": "OK",
-    "parent-backup-id": "A"}.
+    "parent-backup-id": "A"}.  A "files" key maps paths inside database/
+    to their bytes; they are written together with backup_content.control
+    in pg_probackup's format, with their CRC-32C.
 
     wal lists segment file names to create (1 KB each) in wal/<instance>/.
     """
@@ -78,16 +80,41 @@ def probackup_catalog(tmp_path):
                 "end-time": "'2026-10-01 10:05:00+00'",
                 "stream": "true",
             }
-            fields.update({k: v for k, v in spec.items() if k not in ("id", "mode", "status")})
+            fields.update({k: v for k, v in spec.items()
+                           if k not in ("id", "mode", "status", "files")})
 
             backup_dir = root / "backups" / instance / spec["id"]
             (backup_dir / "database").mkdir(parents=True)
             (backup_dir / "backup.control").write_text(
                 "".join(f"{k} = {v}\n" for k, v in fields.items())
             )
+            if "files" in spec:
+                write_probackup_files(backup_dir, spec["files"])
         return root
 
     return build
+
+
+def crc32c(data):
+    crc = 0xFFFFFFFF
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            crc = (crc >> 1) ^ 0x82F63B78 if crc & 1 else crc >> 1
+    return crc ^ 0xFFFFFFFF
+
+
+def write_probackup_files(backup_dir, files):
+    """database/<path> files and their backup_content.control lines."""
+    lines = []
+    for rel, data in files.items():
+        path = backup_dir / "database" / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        lines.append(f'{{"path":"{rel}", "size":"{len(data)}", "mode":"33152", '
+                     f'"is_datafile":"0", "is_cfs":"0", "crc":"{crc32c(data)}", '
+                     f'"compress_alg":"none", "external_dir_num":"0", "dbOid":"0"}}\n')
+    (backup_dir / "backup_content.control").write_text("".join(lines))
 
 
 def lsn_segment(lsn, timeline=1):
