@@ -23,9 +23,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # label goes into the job name, which is a required status check;
-        # the macOS label has no version so a runner image bump does not
-        # change the check name
+        # label goes into the job name; the result job below matches
+        # macOS jobs by it
         include:
           - os: ubuntu-24.04
             label: ubuntu-24.04
@@ -90,3 +89,35 @@ jobs:
       # Linux: ASan + UBSan; macOS: UBSan only (ASan hangs at init there)
       - name: Unit tests with sanitizers
         run: make test-sanitize CC=$CC
+
+  # The required status check. A macOS job GitHub never gave a runner to
+  # (cancelled, no runner) does not block the merge; any other outcome
+  # than success does.
+  result:
+    name: CI fast result
+    needs: fast
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository) }}
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    steps:
+      - name: Check Fast jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate \
+            "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs" \
+            --jq '.jobs[] | select(.name | startswith("Fast ")) | [.name, .conclusion, .runner_name] | @tsv' |
+          { bad=0; n=0
+            while IFS=$'\t' read -r name conclusion runner; do
+              n=$((n + 1))
+              if [ "$conclusion" = success ]; then
+                echo "$name: success"
+              elif [ "$conclusion" = cancelled ] && [ -z "$runner" ] && [[ "$name" == *macos* ]]; then
+                echo "::warning::$name: no runner was assigned, not checked"
+              else
+                echo "::error::$name: $conclusion"
+                bad=1
+              fi
+            done
+            [ "$n" -gt 0 ] && [ "$bad" -eq 0 ]; }
