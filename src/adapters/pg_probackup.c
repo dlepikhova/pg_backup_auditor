@@ -580,6 +580,13 @@ pg_probackup_get_wal_archive_path(const char *backup_path, const char *instance_
 			memcpy(catalog_path, backup_path, len);
 			catalog_path[len] = '\0';
 
+			/* Only a backup inside the catalog layout has a known archive */
+			if (strncmp(backup_path + len, "backups/", 8) != 0)
+			{
+				log_debug("Backup is outside a pg_probackup catalog: %s", backup_path);
+				return NULL;
+			}
+
 			/* Check if pg_probackup.conf exists and read custom WAL path
 			 * TODO: Implement pg_probackup.conf parsing
 			 * Config location: <catalog_path>/pg_probackup.conf */
@@ -598,18 +605,9 @@ pg_probackup_get_wal_archive_path(const char *backup_path, const char *instance_
 			path_join(wal_path, PATH_MAX, catalog_path, "wal");
 			path_join(wal_path, PATH_MAX, wal_path, instance_name);
 
-			/* Verify the path exists */
-			if (is_directory(wal_path))
-			{
-				log_debug("pg_probackup WAL path: %s", wal_path);
-				return wal_path;
-			}
-			else
-			{
-				log_warning("WAL directory not found: %s", wal_path);
-				free(wal_path);
-				return NULL;
-			}
+			/* Expected location; the caller reports it if it does not exist */
+			log_debug("pg_probackup WAL path: %s", wal_path);
+			return wal_path;
 		}
 	}
 

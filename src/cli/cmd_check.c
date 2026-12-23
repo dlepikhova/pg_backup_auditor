@@ -213,6 +213,29 @@ group_wal(WalArchiveGroups *groups, const BackupInfo *backup)
 	return group != NULL ? group->wal_info : NULL;
 }
 
+/*
+ * Archive-mode backup whose archive is absent or unreadable: restore lays
+ * out the files, but PostgreSQL cannot reach the stop LSN at startup.
+ */
+static void
+check_backup_archive(ValidationResult *result, WalArchiveGroups *groups,
+					 const BackupInfo *backup)
+{
+	WalArchiveGroup *group = wal_archive_group_for(groups, backup);
+	char             problem[PATH_MAX + 64];
+	char             msg[PATH_MAX + 160];
+
+	if (result == NULL || group == NULL || backup->wal_stream ||
+		!wal_archive_group_missing(group))
+		return;
+	wal_archive_group_problem(group, problem, sizeof(problem));
+	snprintf(msg, sizeof(msg),
+			 "%s - backup cannot be restored, WAL up to its stop LSN is not available",
+			 problem);
+	validation_add_error(result, msg);
+	result->status = BACKUP_STATUS_ERROR;
+}
+
 static bool
 in_group(const BackupInfo *backup, const void *group)
 {
@@ -241,6 +264,18 @@ check_group_archive(WalArchiveGroup *group, BackupInfo *backups, ValidationLevel
 			   use_color ? COLOR_YELLOW : "", use_color ? COLOR_RESET : "",
 			   backup_tool_to_string(group->tool));
 		return 0;
+	}
+
+	if (wal_archive_group_missing(group))
+	{
+		char problem[PATH_MAX + 64];
+
+		wal_archive_group_problem(group, problem, sizeof(problem));
+		printf("  %s[ERROR]%s %s\n",
+			   use_color ? COLOR_RED : "", use_color ? COLOR_RESET : "", problem);
+		printf("  %s[NOT CHECKED]%s WAL restore chain: no WAL archive\n",
+			   use_color ? COLOR_YELLOW : "", use_color ? COLOR_RESET : "");
+		return 1;
 	}
 
 	printf("  Archive:    %s\n", group->archive_path);
@@ -437,6 +472,7 @@ cmd_check_main(int argc, char **argv)
 				WALArchiveInfo   *chain_wal = group_wal(wal_groups, cur);
 				ValidationResult *result    =
 					validate_backup_chain(cur, backups, chain_wal, opts.level);
+				check_backup_archive(result, wal_groups, cur);
 				if (result != NULL)
 				{
 					print_validation_result(result, "");
@@ -528,6 +564,7 @@ cmd_check_main(int argc, char **argv)
 				WALArchiveInfo   *chain_wal = group_wal(wal_groups, cur);
 				ValidationResult *result    =
 					validate_backup_chain(cur, backups, chain_wal, opts.level);
+				check_backup_archive(result, wal_groups, cur);
 				if (result != NULL)
 				{
 					print_validation_result(result, indent);
@@ -548,7 +585,8 @@ cmd_check_main(int argc, char **argv)
 		{
 			WalArchiveGroup *group = &wal_groups->groups[gi];
 
-			if (group->wal_info != NULL || group->not_scanned)
+			if (group->wal_info != NULL || group->not_scanned ||
+				wal_archive_group_missing(group))
 				total_errors += check_group_archive(group, backups, opts.level);
 		}
 	}

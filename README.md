@@ -258,7 +258,7 @@ pg_backup_auditor audit --backup-dir=PATH [OPTIONS]
 | **CHAINS** | Per-chain analysis: status (OK/WARNING/ERROR), WAL mode (stream/archive/mixed), oldest/latest recovery point, RPO gap between backups |
 | **Orphaned** | Incremental/differential backups without a parent FULL backup — these cannot be used for recovery |
 | **Anomalies** | Backups with unusual patterns (size, duration). Size >2x average always reported; size <0.5x average only with `--detect-size-small` |
-| **WAL** | Archive statistics (requires `--wal-archive`): total segments, size, and whether WAL is present between consecutive completed backups (OK, DONE or WARNING). With fewer than two such backups the coverage is reported as NOT CHECKED |
+| **WAL** | Archive statistics: total segments, size, and whether WAL is present between consecutive completed backups (OK, DONE or WARNING). With fewer than two such backups the coverage is reported as NOT CHECKED. The archive of pg_probackup archive-mode backups is taken from the catalog (`wal/<instance>`); if it is absent or unreadable, the coverage is NOT FOUND and the chains with such backups are BROKEN, since they cannot be restored. For stream backups and pg_basebackup the archive is checked only with `--wal-archive` or when found next to the backup |
 | **STORAGE** | Capacity summary: total backup size, disk usage, in-progress RUNNING backups |
 | **Verdict** | Overall assessment: **OK** (healthy chains, good coverage), **WARNING** (RPO gaps exist), or **CRITICAL** (missing backups, WAL gaps) |
 
@@ -269,7 +269,7 @@ pg_backup_auditor audit --backup-dir=PATH [OPTIONS]
 
 **WAL modes:**
 - `stream` — WAL embedded in backup (fastest recovery, no external archive needed)
-- `archive` — WAL stored separately (requires `--wal-archive` for validation)
+- `archive` — WAL stored separately; without the archive the backup cannot be restored (pg_probackup: `wal/<instance>` in the catalog, otherwise `--wal-archive`)
 - `mixed` — same chain contains both (not recommended; indicates inconsistent backup strategy)
 
 ### `stat`
@@ -356,7 +356,7 @@ pg_basebackup and pg_probackup adapters work with the PostgreSQL version that cr
 - **pg_basebackup incremental (PG17+)**: incremental backups created with `pg_basebackup --incremental` are detected and chain-linked via LSN; full chain validation is not yet implemented.
 - **pg_combinebackup (PG17+)**: backups produced by `pg_combinebackup` have `backup_manifest` but no `backup_label`. Metadata parsing from `backup_manifest` is not yet implemented; these backups are listed with status ERROR.
 - **`node_name`**: always reported as `localhost` for pg_basebackup backups. Extraction from the backup directory name or connection metadata is not yet implemented.
-- **pg_probackup custom WAL location**: if `pg_probackup.conf` specifies a non-default WAL archive path, it is ignored. WAL validation always looks in the default location relative to the catalog.
+- **pg_probackup custom WAL location**: if `pg_probackup.conf` specifies a non-default WAL archive path, it is ignored. WAL validation always looks in the default location relative to the catalog; use `--wal-archive` to give another one.
 - **Several instances in one catalog**: each instance (pg_probackup instance, pgBackRest stanza) is checked against its own WAL archive, unless `--wal-archive` is given, which applies to all backups. Instances of one cluster that share an archive (a primary and its standby) are still checked separately, and the parent of an incremental backup is looked up across the whole catalog, so it may be taken from another instance. Per-cluster analysis is planned (see [ROADMAP.md](ROADMAP.md)).
 - **pg_probackup tablespace and database map**: entries in `tablespace_map` and `database_map` are not verified against the actual backup file tree.
 
