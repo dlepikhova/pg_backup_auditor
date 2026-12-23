@@ -49,34 +49,70 @@ wal_archive_group_for(WalArchiveGroups *groups, const BackupInfo *backup)
 static void
 scan_group(WalArchiveGroup *group)
 {
-	if (group->archive_path == NULL)
+	if (group->archive_path == NULL || !is_directory(group->archive_path))
+	{
+		group->state = WAL_ARCHIVE_NOT_FOUND;
 		return;
+	}
 	log_info("WAL archive: %s", group->archive_path);
 	group->wal_info = scan_wal_archive(group->archive_path);
 	if (group->wal_info == NULL)
-		log_warning("Failed to scan WAL archive: %s", group->archive_path);
-	else
-		log_info("Found %d WAL segments in archive", group->wal_info->segment_count);
+	{
+		group->state = WAL_ARCHIVE_UNREADABLE;
+		return;
+	}
+	group->state = WAL_ARCHIVE_FOUND;
+	log_info("Found %d WAL segments in archive", group->wal_info->segment_count);
 }
 
-/* Archive of the group: from the first archive-mode backup with LSN info */
-static void
+bool
+wal_archive_group_missing(const WalArchiveGroup *group)
+{
+	return group->state == WAL_ARCHIVE_NOT_FOUND ||
+		   group->state == WAL_ARCHIVE_UNREADABLE;
+}
+
+void
+wal_archive_group_problem(const WalArchiveGroup *group, char *buf, size_t size)
+{
+	if (group->archive_path == NULL)
+		snprintf(buf, size, "WAL archive not found (location unknown, use --wal-archive)");
+	else if (group->state == WAL_ARCHIVE_UNREADABLE)
+		snprintf(buf, size, "WAL archive cannot be read: %s", group->archive_path);
+	else
+		snprintf(buf, size, "WAL archive not found: %s", group->archive_path);
+}
+
+/*
+ * Archive of the group, needed only by archive-mode backups: its location
+ * from the first one with LSN info.  Returns whether an archive is expected:
+ * pg_probackup keeps it in the catalog (wal/<instance>; location unknown for
+ * a backup outside the catalog), pg_basebackup only if a directory was found
+ * next to the backup.  A group of stream backups has none unless
+ * --wal-archive is given.
+ */
+static bool
 find_group_archive(WalArchiveGroup *group, BackupInfo *backups)
 {
+	bool expected = false;
+
 	for (BackupInfo *b = backups; b != NULL; b = b->next)
 	{
 		BackupAdapter *adapter;
 
 		if (!wal_archive_group_has(group, b) || b->wal_stream || b->start_lsn == 0)
 			continue;
+		if (b->tool == BACKUP_TOOL_PG_PROBACKUP)
+			expected = true;
 		adapter = get_adapter_for_tool(b->tool);
 		if (adapter == NULL || adapter->get_wal_archive_path == NULL)
 			continue;
 		group->archive_path = adapter->get_wal_archive_path(b->backup_path,
 															b->instance_name);
 		if (group->archive_path != NULL)
-			return;
+			return true;
 	}
+	return expected;
 }
 
 WalArchiveGroups *
@@ -135,8 +171,7 @@ wal_archive_groups_build(BackupInfo *backups, const char *explicit_archive, bool
 			continue;
 		}
 
-		find_group_archive(g, backups);
-		if (scan)
+		if (find_group_archive(g, backups) && scan)
 			scan_group(g);
 	}
 

@@ -499,10 +499,40 @@ chain_status_color(ChainStatus s)
  * Section: one FULL chain
  * ------------------------------------------------------------------ */
 
+/*
+ * Archive-mode backups of a chain whose archive is absent or unreadable
+ * cannot be restored: PostgreSQL does not reach their stop LSN at startup.
+ * A FULL root breaks the chain, an incremental degrades it.
+ */
 static ChainStatus
-print_chain_audit(const BackupChain *chain, int chain_num, const WALArchiveInfo *wal_info)
+assess_chain_archive(const BackupChain *chain, const WalArchiveGroup *group)
 {
+	ChainStatus status = CHAIN_STATUS_OK;
+
+	if (group == NULL || !wal_archive_group_missing(group))
+		return CHAIN_STATUS_OK;
+	for (int i = 0; i < chain->count; i++)
+	{
+		const BackupInfo *b = chain->members[i];
+
+		if (b->wal_stream || !backup_status_is_usable(b->status))
+			continue;
+		if (b == chain->root)
+			return CHAIN_STATUS_BROKEN;
+		status = CHAIN_STATUS_DEGRADED;
+	}
+	return status;
+}
+
+static ChainStatus
+print_chain_audit(const BackupChain *chain, int chain_num, const WalArchiveGroup *group)
+{
+	const WALArchiveInfo *wal_info = group != NULL ? group->wal_info : NULL;
 	ChainStatus status = assess_chain_status(chain);
+	ChainStatus archive_status = assess_chain_archive(chain, group);
+
+	if (archive_status > status)
+		status = archive_status;
 
 	/* Chain header */
 	{
@@ -527,6 +557,14 @@ print_chain_audit(const BackupChain *chain, int chain_num, const WALArchiveInfo 
 		const char *rst = use_color ? COLOR_RESET : "";
 		printf("  Status:                  %s[%s]%s\n",
 			   col, chain_status_label(status), rst);
+		if (archive_status != CHAIN_STATUS_OK)
+		{
+			char problem[PATH_MAX + 64];
+
+			wal_archive_group_problem(group, problem, sizeof(problem));
+			printf("                           %s, archive-mode backups cannot be restored\n",
+				   problem);
+		}
 	}
 
 	/* WAL mode: use per-backup wal_mode; "mixed" if not all the same */
@@ -734,6 +772,16 @@ print_wal_group(const WalArchiveGroup *group, BackupInfo *backups)
 		return true;
 	}
 
+	if (wal_archive_group_missing(group))
+	{
+		char problem[PATH_MAX + 64];
+
+		wal_archive_group_problem(group, problem, sizeof(problem));
+		printf("    Coverage:   %s[NOT FOUND]%s %s\n",
+			   use_color ? COLOR_RED : "", use_color ? COLOR_RESET : "", problem);
+		return false;
+	}
+
 	printf("    Archive:    %s\n", group->archive_path);
 	printf("    Segments:   %d\n", wal_info->segment_count);
 
@@ -777,6 +825,21 @@ print_wal_group(const WalArchiveGroup *group, BackupInfo *backups)
 	return wal_ok;
 }
 
+/* Verdict reason: each expected WAL archive that is absent or unreadable */
+static void
+print_missing_archives(WalArchiveGroups *groups)
+{
+	for (int gi = 0; groups != NULL && gi < groups->count; gi++)
+	{
+		char problem[PATH_MAX + 64];
+
+		if (!wal_archive_group_missing(&groups->groups[gi]))
+			continue;
+		wal_archive_group_problem(&groups->groups[gi], problem, sizeof(problem));
+		printf("  %s\n", problem);
+	}
+}
+
 static bool
 print_wal_section(WalArchiveGroups *groups, BackupInfo *backups)
 {
@@ -791,7 +854,8 @@ print_wal_section(WalArchiveGroups *groups, BackupInfo *backups)
 	{
 		const WalArchiveGroup *group = &groups->groups[gi];
 
-		if (group->wal_info == NULL && !group->not_scanned)
+		if (group->wal_info == NULL && !group->not_scanned &&
+			!wal_archive_group_missing(group))
 			continue;
 		if (!print_wal_group(group, backups))
 			wal_ok = false;
@@ -955,8 +1019,7 @@ cmd_audit_main(int argc, char **argv)
 	for (int ci = 0; ci < full_count; ci++)
 	{
 		WalArchiveGroup *group = wal_archive_group_for(wal_groups, chains[ci].root);
-		ChainStatus cs = print_chain_audit(&chains[ci], ci + 1,
-										   group != NULL ? group->wal_info : NULL);
+		ChainStatus cs = print_chain_audit(&chains[ci], ci + 1, group);
 		if (cs == CHAIN_STATUS_BROKEN)   has_broken   = true;
 		if (cs == CHAIN_STATUS_DEGRADED) has_degraded = true;
 	}
@@ -1008,6 +1071,7 @@ cmd_audit_main(int argc, char **argv)
 			printf("  No complete backup chains found.\n");
 		else
 			printf("  One or more backup chains are BROKEN and cannot be restored.\n");
+		print_missing_archives(wal_groups);
 	}
 	else if (has_degraded)
 	{
@@ -1015,6 +1079,7 @@ cmd_audit_main(int argc, char **argv)
 		const char *rst = use_color ? COLOR_RESET  : "";
 		printf("%s⚠ Verdict: WARNING%s\n", col, rst);
 		printf("  Backup chains are restorable but issues were detected.\n");
+		print_missing_archives(wal_groups);
 	}
 	else
 	{

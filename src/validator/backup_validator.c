@@ -70,6 +70,12 @@ add_error(ValidationResult *result, const char *message)
 	result->error_count++;
 }
 
+void
+validation_add_error(ValidationResult *result, const char *message)
+{
+	add_error(result, message);
+}
+
 static void
 add_warning(ValidationResult *result, const char *message)
 {
