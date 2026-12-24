@@ -180,8 +180,13 @@ parse_pgbackrest_manifest(BackupInfo *info, const char *manifest_path)
 		info->pg_version = major * 10000;
 	}
 
-	/* Compression algorithm */
-	value = ini_get_value(ini, "backup", "backup-compress-type");
+	/* Compression algorithm; older manifests only have option-compress (gz) */
+	value = ini_get_value(ini, "backup:option", "option-compress-type");
+	if (value == NULL)
+	{
+		value = ini_get_value(ini, "backup:option", "option-compress");
+		value = (value != NULL && strcmp(value, "true") == 0) ? "gz" : NULL;
+	}
 	if (value != NULL)
 		snprintf(info->compress_alg, sizeof(info->compress_alg), "%s", value);
 

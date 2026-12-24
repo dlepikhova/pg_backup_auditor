@@ -50,6 +50,7 @@ COMMON_SRCS = ../../src/common/string_utils.c \
               ../../src/common/xlog.c \
               ../../src/common/ini_parser.c \
               ../../src/common/sha256.c \
+              ../../src/common/sha1.c \
               ../../src/common/arg_parser.c \
               ../../src/common/backup_chain.c \
               ../../src/common/wal_archive_group.c \

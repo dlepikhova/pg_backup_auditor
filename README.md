@@ -19,11 +19,11 @@
 - **Per-tool structure checks**:
   - pg_basebackup: `base/`, `global/pg_control`, `PG_VERSION`, `backup_label`/`backup_manifest`; `pg_wal/` or `pg_wal.tar*` (stream mode)
   - pg_probackup: `database/`, `database/database_map`, `database/global/pg_control`, `database/PG_VERSION` (FULL only), `database/backup_label` (archive mode), `database/pg_wal/` (stream mode)
-  - pgBackRest: `backup.manifest`, `backup-error` detection, `pg_data/pg_control`, `PG_VERSION`, `manifest.copy`
+  - pgBackRest: `backup.manifest`, `backup-error` detection, `pg_control` and `PG_VERSION` in the repository (compressed, bundled or in a prior backup), `manifest.copy`
 - **Per-file checksum validation**:
   - pg_basebackup: SHA256 and CRC32C from `backup_manifest` + manifest self-checksum
   - pg_probackup: CRC32C from `backup_content.control`
-  - pgBackRest: SHA1 from `backup.manifest` `[target:file]` section
+  - pgBackRest: every file of `backup.manifest` `[target:file]` against its SHA1, as stored in the repository: compressed, bundled (`repo-bundle`), block incremental (`repo-block`), or in the prior backup a DIFF/INCR file refers to
 - **Chain validation**: pg_probackup (FULL/DELTA/PAGE/PTRACK) and pgBackRest (FULL/DIFF/INCR)
 - **STREAM backup WAL**: embedded `database/pg_wal/` and `pg_wal/` scanned automatically
 - **WAL segment size** auto-detected from segment headers (1 MB – 1 GB)
@@ -351,7 +351,6 @@ pg_basebackup and pg_probackup adapters work with the PostgreSQL version that cr
 
 - **pgBackRest WAL**: pgBackRest stores WAL in subdirectories with hash-suffixed compressed filenames — this format cannot be scanned by the WAL validator. WAL checks are skipped for pgBackRest backups, and `check` and `audit` report the pgBackRest WAL archive as NOT CHECKED.
 - **pg_basebackup tar format**: per-file checksums inside tar archives require unpacking and are not verified. The manifest self-checksum is still validated.
-- **pgBackRest compressed backups**: per-file checksums require decompression and are not verified for compressed (`pg_data.gz` etc.) backups.
 - **`tool_version`**: populated for pgBackRest (`backrest-version` from `backup.info`); not yet implemented for pg_basebackup and pg_probackup.
 - **pg_basebackup incremental (PG17+)**: incremental backups created with `pg_basebackup --incremental` are detected and chain-linked via LSN; full chain validation is not yet implemented.
 - **pg_combinebackup (PG17+)**: backups produced by `pg_combinebackup` have `backup_manifest` but no `backup_label`. Metadata parsing from `backup_manifest` is not yet implemented; these backups are listed with status ERROR.
