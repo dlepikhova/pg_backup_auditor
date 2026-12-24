@@ -29,6 +29,7 @@
 #include "pg_backup_auditor.h"
 #include "pgbackrest.h"
 #include "test_helpers.h"
+#include "sha1.h"
 
 /* Test fixtures - temporary directories for testing */
 static char test_dir[PATH_MAX];
@@ -692,57 +693,60 @@ END_TEST
 static void
 sha1_hex_of_string(const char *content, size_t len, char *out_hex)
 {
-	static const char * const fmts[] = {
-		"shasum -a 1 -- '%s' 2>/dev/null",
-		"sha1sum -- '%s' 2>/dev/null",
-		NULL
-	};
-	char  tmp_path[PATH_MAX];
-	FILE *fp;
-	int   i;
+	SHA1Ctx ctx;
+	uint8_t digest[SHA1_DIGEST_LENGTH];
 
-	strcpy(out_hex, "0000000000000000000000000000000000000000");
+	sha1_init(&ctx);
+	sha1_update(&ctx, content, len);
+	sha1_final(&ctx, digest);
+	sha1_to_hex(digest, out_hex);
+}
 
-	TEST_SNPRINTF(tmp_path, "/tmp/pbr_sha1_%d", getpid());
-	fp = fopen(tmp_path, "wb");
-	if (fp == NULL)
-		return;
-	fwrite(content, 1, len, fp);
+/* FIPS 180 examples: empty input, "abc", a two-block message */
+START_TEST(test_sha1_known_digests)
+{
+	char hex[SHA1_HEX_LENGTH + 1];
+	const char *two_blocks =
+		"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+
+	sha1_hex_of_string("", 0, hex);
+	ck_assert_str_eq(hex, "da39a3ee5e6b4b0d3255bfef95601890afd80709");
+	sha1_hex_of_string("abc", 3, hex);
+	ck_assert_str_eq(hex, "a9993e364706816aba3e25717850c26c9cd0d89d");
+	sha1_hex_of_string(two_blocks, strlen(two_blocks), hex);
+	ck_assert_str_eq(hex, "84983e441c3bd26ebaae4aa1f95129e5e54670f1");
+}
+END_TEST
+
+/* A range of a file hashes like the same bytes alone; past the end fails */
+START_TEST(test_sha1_file_range)
+{
+	char    path[PATH_MAX];
+	char    hex[SHA1_HEX_LENGTH + 1];
+	char    expected[SHA1_HEX_LENGTH + 1];
+	uint8_t digest[SHA1_DIGEST_LENGTH];
+	FILE   *fp;
+
+	TEST_SNPRINTF(path, "/tmp/pbr_sha1_range_%d", getpid());
+	fp = fopen(path, "wb");
+	ck_assert_ptr_nonnull(fp);
+	fputs("xxabcyy", fp);
 	fclose(fp);
 
-	for (i = 0; fmts[i] != NULL; i++)
-	{
-		char  cmd[PATH_MAX + 32];
-		FILE *pp;
-		char  line[256];
-		size_t hlen;
+	ck_assert(sha1_file_range(path, 2, 3, digest));
+	sha1_to_hex(digest, hex);
+	sha1_hex_of_string("abc", 3, expected);
+	ck_assert_str_eq(hex, expected);
 
-		TEST_SNPRINTF(cmd, fmts[i], tmp_path);
-		pp = popen(cmd, "r");
-		if (pp == NULL)
-			continue;
+	ck_assert(sha1_file_range(path, 0, -1, digest));
+	sha1_to_hex(digest, hex);
+	sha1_hex_of_string("xxabcyy", 7, expected);
+	ck_assert_str_eq(hex, expected);
 
-		if (fgets(line, sizeof(line), pp) == NULL)
-			line[0] = '\0';
-		pclose(pp);
-
-		hlen = 0;
-		while (hlen < 40 && line[hlen] != '\0' &&
-			   ((line[hlen] >= '0' && line[hlen] <= '9') ||
-				(line[hlen] >= 'a' && line[hlen] <= 'f') ||
-				(line[hlen] >= 'A' && line[hlen] <= 'F')))
-			hlen++;
-
-		if (hlen == 40)
-		{
-			memcpy(out_hex, line, 40);
-			out_hex[40] = '\0';
-			break;
-		}
-	}
-
-	unlink(tmp_path);
+	ck_assert(!sha1_file_range(path, 5, 3, digest));
+	unlink(path);
 }
+END_TEST
 
 /* NULL / not pgbackrest → NULL */
 START_TEST(test_pbr_checksums_null_input)
@@ -769,14 +773,14 @@ START_TEST(test_pbr_checksums_no_manifest)
 }
 END_TEST
 
-/* Compressed backup (no pg_data/ dir) → NULL */
+/* Manifest without [target:file] → NULL */
 START_TEST(test_pbr_checksums_compressed)
 {
 	char dir[PATH_MAX], path[PATH_MAX];
 	TEST_SNPRINTF(dir, "/tmp/pbr_ck_cmp_%d", getpid());
 	mkdir(dir, 0755);
 
-	/* manifest exists but pg_data/ is absent (compressed backup) */
+	/* empty manifest, no pg_data/ */
 	TEST_SNPRINTF(path, "%s/backup.manifest", dir);
 	touch_file(path);
 
@@ -1134,6 +1138,8 @@ pgbackrest_suite(void)
 	tcase_add_test(tc_checksums, test_pbr_checksums_mismatch);
 	tcase_add_test(tc_checksums, test_pbr_checksums_too_long);
 	tcase_add_test(tc_checksums, test_pbr_checksums_missing_file);
+	tcase_add_test(tc_checksums, test_sha1_known_digests);
+	tcase_add_test(tc_checksums, test_sha1_file_range);
 	suite_add_tcase(s, tc_checksums);
 
 	/* Test case for chain validation */

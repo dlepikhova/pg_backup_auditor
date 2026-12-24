@@ -55,6 +55,7 @@ SRCS = src/main.c \
        src/common/backup_time.c \
        src/common/ini_parser.c \
        src/common/sha256.c \
+       src/common/sha1.c \
        src/scanner/fs_scanner.c \
        src/adapters/pg_basebackup.c \
        src/adapters/pg_probackup.c \
