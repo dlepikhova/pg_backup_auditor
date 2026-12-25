@@ -75,7 +75,7 @@ str_split(char *str, char delimiter, int *count)
 }
 
 /*
- * Safe string copy
+ * Safe string copy; dest may be src (path_join(buf, ..., buf, name))
  */
 void
 str_copy(char *dest, const char *src, size_t destsize)
@@ -85,6 +85,6 @@ str_copy(char *dest, const char *src, size_t destsize)
 	if (len >= destsize)
 		len = destsize - 1;
 
-	memcpy(dest, src, len);
+	memmove(dest, src, len);
 	dest[len] = '\0';
 }
