@@ -430,11 +430,11 @@ get_status_color(BackupStatus status)
 static void
 print_table_header(void)
 {
-	printf("%-20s %-16s %-12s %-8s %-16s %-4s %-8s %-19s %-19s %-10s %-10s\n",
+	printf("%-20s %-16s %-12s %-8s %-16s %-4s %-8s %-26s %-26s %-10s %-10s\n",
 		   "BACKUP ID", "NODE", "TYPE", "WAL", "TOOL", "PG", "STATUS", "START TIME", "END TIME", "SIZE", "WAL SIZE");
-	printf("%-20s %-16s %-12s %-8s %-16s %-4s %-8s %-19s %-19s %-10s %-10s\n",
+	printf("%-20s %-16s %-12s %-8s %-16s %-4s %-8s %-26s %-26s %-10s %-10s\n",
 		   "--------------------", "----------------", "------------", "--------", "----------------", "----", "--------",
-		   "-------------------", "-------------------", "----------", "----------");
+		   "--------------------------", "--------------------------", "----------", "----------");
 }
 
 /*
@@ -472,15 +472,15 @@ static void
 print_backup_table_row_tree(const BackupInfo *backup,
 							const char *prefix, int extra_bytes)
 {
-	char start_time[20];
-	char end_time[20];
+	char start_time[32];
+	char end_time[32];
 	char size_str[20];
 	char wal_size_str[20];
 	char pg_ver_str[8];
 	char id_field[128];
 
-	format_local_time(backup->start_time, false, start_time, sizeof(start_time));
-	format_local_time(backup->end_time, false, end_time, sizeof(end_time));
+	format_local_time(backup->start_time, start_time, sizeof(start_time));
+	format_local_time(backup->end_time, end_time, sizeof(end_time));
 
 	if (backup->data_bytes > 0)
 	{
@@ -511,7 +511,7 @@ print_backup_table_row_tree(const BackupInfo *backup,
 
 	snprintf(id_field, sizeof(id_field), "%s%s", prefix, backup->backup_id);
 
-	printf("%-*s %-16s %-12s %-8s %-16s %-4s %s%-8s%s %-19s %-19s %-10s %-10s\n",
+	printf("%-*s %-16s %-12s %-8s %-16s %-4s %s%-8s%s %-26s %-26s %-10s %-10s\n",
 		   20 + extra_bytes,
 		   id_field,
 		   backup->node_name[0] ? backup->node_name : "localhost",

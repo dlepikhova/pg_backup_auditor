@@ -617,11 +617,11 @@ print_chain_audit(const BackupChain *chain, int chain_num, const WalArchiveGroup
 	{
 		char ts[32], lsn_str[32];
 
-		format_local_time(oldest_time, true, ts, sizeof(ts));
+		format_local_time(oldest_time, ts, sizeof(ts));
 		format_lsn(oldest_lsn, lsn_str, sizeof(lsn_str));
 		printf("  Oldest recovery point:   %s  (%s) [from backup]\n", ts, lsn_str);
 
-		format_local_time(latest_time, true, ts, sizeof(ts));
+		format_local_time(latest_time, ts, sizeof(ts));
 		format_lsn(latest_lsn, lsn_str, sizeof(lsn_str));
 		printf("  Latest recovery point:   %s  (%s) [from backup]\n", ts, lsn_str);
 
@@ -973,7 +973,7 @@ cmd_audit_main(int argc, char **argv)
 	{
 		time_t now = time(NULL);
 		char   now_str[32];
-		format_local_time(now, true, now_str, sizeof(now_str));
+		format_local_time(now, now_str, sizeof(now_str));
 
 		const char *title_col = use_color ? COLOR_CYAN : "";
 		const char *rst = use_color ? COLOR_RESET : "";

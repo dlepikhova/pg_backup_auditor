@@ -24,7 +24,7 @@ def test_probackup_utc_time_shown_in_host_zone(auditor, probackup_catalog, tz, s
     r = auditor("info", "-B", catalog, "--backup-id", "TST001", tz=tz)
 
     assert shown in start_line(r.stdout), r.stdout
-    assert f"local to this host ({zone})" in r.stdout
+    assert f"Times are local to this host ({zone})" in r.stdout
     assert "Duration:        5m" in r.stdout or "5m 0s" in r.stdout
 
 
@@ -35,7 +35,8 @@ def test_list_header_names_host_zone(auditor, probackup_catalog):
     r = auditor("list", "-B", catalog, tz="Asia/Tokyo")
 
     assert "Times are local to this host (JST)" in r.stdout, r.stdout
-    assert "2026-10-01 19:00:00" in r.stdout
+    assert "2026-10-01 19:00:00 +09:00" in r.stdout
+    assert "2026-10-01 19:05:00 +09:00" in r.stdout
 
 
 def test_summer_and_winter_offsets(auditor, probackup_catalog):

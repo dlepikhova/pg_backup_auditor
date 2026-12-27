@@ -298,6 +298,26 @@ pg_backup_auditor stat --backup-dir=PATH [OPTIONS]
 
 **Interval column:** average time between consecutive backups within the group, computed as `(max_time − min_time) / (count − 1)`. Shown as `N/A` when fewer than 2 backups exist.
 
+## Time zones
+
+All commands show times in the local time zone of the host where the auditor runs. The output starts with the zone, e.g. `Times are local to this host (CET/CEST)`, and every timestamp carries its UTC offset (`2026-10-01 12:00:00 +02:00`), so it stays unambiguous across a daylight saving change and can be passed to `recovery_target_time` as is.
+
+To see times in another zone, set `TZ` to an IANA zone name:
+
+```
+TZ=Asia/Tokyo pg_backup_auditor list -B /backups
+```
+
+A name the host's time zone database does not know is silently treated as UTC by the C library; the zone in the first line of the output shows which one was applied.
+
+Timestamps are read from backup metadata together with their zone:
+
+- **pg_probackup**: `start-time` / `end-time` in `backup.control` carry a UTC offset (`+00`).
+- **pgBackRest**: Unix timestamps (`backup-timestamp-start` / `backup-timestamp-stop`), no zone involved.
+- **pg_basebackup**: `START TIME` in `backup_label` is written in the server's `log_timezone`. `UTC`, `GMT` and numeric offsets (`+05`) are read exactly; letter abbreviations (`MSK`, `CEST`) are resolved with PostgreSQL's `Default` abbreviation set. An abbreviation with another meaning in PostgreSQL's alternative sets (`IST`) takes the `Default` meaning with a warning; an unknown abbreviation or no zone at all is read as local time of the auditing host, with a warning.
+
+Durations, RPO gap, intervals and anomalies are computed from absolute time and do not depend on the zone of the auditing host.
+
 ## Historical Analysis
 
 By design, pg_backup_auditor is a **stateless on-demand tool** — it maintains no database of its own, and each run is independent. Historical analysis works on whatever your backup catalog already retains, going back as far as your backup tool's retention policy keeps backups around.
@@ -354,6 +374,7 @@ pg_basebackup and pg_probackup adapters work with the PostgreSQL version that cr
 - **`tool_version`**: populated for pgBackRest (`backrest-version` from `backup.info`); not yet implemented for pg_basebackup and pg_probackup.
 - **pg_basebackup incremental (PG17+)**: incremental backups created with `pg_basebackup --incremental` are detected and chain-linked via LSN; full chain validation is not yet implemented.
 - **pg_combinebackup (PG17+)**: backups produced by `pg_combinebackup` have `backup_manifest` but no `backup_label`. Metadata parsing from `backup_manifest` is not yet implemented; these backups are listed with status ERROR.
+- **pg_basebackup end time**: taken from the modification time of `backup_manifest` (of the backup directory if there is no manifest), not from `STOP TIME` in the backup history file, so a copied backup directory shows the time of the copy. Will be fixed.
 - **`node_name`**: always reported as `localhost` for pg_basebackup backups. Extraction from the backup directory name or connection metadata is not yet implemented.
 - **pg_probackup custom WAL location**: if `pg_probackup.conf` specifies a non-default WAL archive path, it is ignored. WAL validation always looks in the default location relative to the catalog; use `--wal-archive` to give another one.
 - **Several instances in one catalog**: each instance (pg_probackup instance, pgBackRest stanza) is checked against its own WAL archive, unless `--wal-archive` is given, which applies to all backups. Instances of one cluster that share an archive (a primary and its standby) are still checked separately, and the parent of an incremental backup is looked up across the whole catalog, so it may be taken from another instance. Per-cluster analysis is planned (see [ROADMAP.md](ROADMAP.md)).
