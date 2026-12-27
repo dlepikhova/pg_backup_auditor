@@ -159,7 +159,12 @@ print_backup_info(const BackupInfo *backup)
 
 	printf("====================================================\n");
 	printf("Backup Information\n");
-	printf("====================================================\n\n");
+	printf("====================================================\n");
+	{
+		char zone_name[64];
+		host_time_zone_name(zone_name, sizeof(zone_name));
+		printf("Times are local to this host (%s)\n\n", zone_name);
+	}
 
 	/* General Information */
 	printf("GENERAL:\n");
@@ -183,18 +188,13 @@ print_backup_info(const BackupInfo *backup)
 
 	/* Timing Information */
 	printf("TIMING:\n");
-	format_local_time(backup->start_time, true, start_time, sizeof(start_time));
-	format_local_time(backup->end_time, true, end_time, sizeof(end_time));
+	format_local_time(backup->start_time, start_time, sizeof(start_time));
+	format_local_time(backup->end_time, end_time, sizeof(end_time));
 
 	format_duration(backup->start_time, backup->end_time, duration, sizeof(duration));
 
 	printf("  Start Time:      %s\n", start_time);
 	printf("  End Time:        %s\n", end_time);
-	{
-		char zone_name[64];
-		host_time_zone_name(zone_name, sizeof(zone_name));
-		printf("  Time Zone:       local to this host (%s)\n", zone_name);
-	}
 	printf("  Duration:        %s\n", duration);
 	printf("\n");
 

@@ -480,7 +480,7 @@ warn_backup_time(BackupTimeStatus status, const char *backup_id,
 }
 
 void
-format_local_time(time_t t, bool with_offset, char *buf, size_t size)
+format_local_time(time_t t, char *buf, size_t size)
 {
 	struct tm local;
 	size_t    len;
@@ -492,7 +492,7 @@ format_local_time(time_t t, bool with_offset, char *buf, size_t size)
 		return;
 	}
 	len = strftime(buf, size, "%Y-%m-%d %H:%M:%S", &local);
-	if (!with_offset || len == 0)
+	if (len == 0)
 		return;
 
 	offset = (long) (tm_to_utc(&local) - t);

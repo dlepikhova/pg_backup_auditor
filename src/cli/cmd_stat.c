@@ -589,7 +589,7 @@ cmd_stat_main(int argc, char **argv)
 	{
 		time_t now = time(NULL);
 		char now_str[32];
-		format_local_time(now, true, now_str, sizeof(now_str));
+		format_local_time(now, now_str, sizeof(now_str));
 
 		const char *title_col = use_color ? COLOR_CYAN : "";
 		const char *rst = use_color ? COLOR_RESET : "";

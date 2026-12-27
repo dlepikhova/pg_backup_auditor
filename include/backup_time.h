@@ -47,8 +47,8 @@ BackupTimeStatus parse_backup_time(const char *str, time_t *out,
 void warn_backup_time(BackupTimeStatus status, const char *backup_id,
 					  const char *field, const char *source, const char *zone);
 
-/* "YYYY-MM-DD HH:MM:SS" in local time of this host, with " +HH:MM" if with_offset; "N/A" for 0 */
-void format_local_time(time_t t, bool with_offset, char *buf, size_t size);
+/* "YYYY-MM-DD HH:MM:SS +HH:MM" in local time of this host; "N/A" for 0 */
+void format_local_time(time_t t, char *buf, size_t size);
 
 /* "YYYY-MM-DD" in local time of this host */
 void format_local_date(time_t t, char *buf, size_t size);
