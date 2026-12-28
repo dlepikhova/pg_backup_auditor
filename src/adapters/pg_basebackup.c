@@ -684,18 +684,15 @@ pg_basebackup_read_metadata(const char *backup_path, BackupInfo *info)
 	 * Supplemental read from backup_manifest:
 	 * - stop_lsn (End-LSN) is not present in backup_label; backup_manifest
 	 *   is the only source of the real stop LSN for pg_basebackup backups.
-	 * - For plain format: read directly from the file; also get end_time from mtime.
-	 * - For tar format: extract backup_manifest from the same archive via tar_popen.
+	 * - pg_basebackup writes it next to the data in both formats (beside
+	 *   base.tar for -Ft); end_time comes from its mtime.
+	 * - A tar written to stdout (-D -) carries it inside: extract it.
 	 */
-	if (!is_tar)
-	{
-		char manifest_path[PATH_MAX];
-		path_join(manifest_path, sizeof(manifest_path),
-				  backup_path, "backup_manifest");
-		if (file_exists(manifest_path))
-			parse_backup_manifest(manifest_path, info);
-	}
-	else if (tar_flag != NULL && tar_path[0] != '\0')
+	char manifest_path[PATH_MAX];
+	path_join(manifest_path, sizeof(manifest_path), backup_path, "backup_manifest");
+	if (file_exists(manifest_path))
+		parse_backup_manifest(manifest_path, info);
+	else if (is_tar && tar_flag != NULL && tar_path[0] != '\0')
 	{
 		FILE *mfp = tar_popen(tar_flag, tar_path, "backup_manifest");
 		if (mfp != NULL)
