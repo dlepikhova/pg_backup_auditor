@@ -1,5 +1,8 @@
 """pg_basebackup backups in the formats PostgreSQL writes them."""
 
+import shutil
+import tarfile
+
 from conftest import lsn_segment
 
 
@@ -35,3 +38,23 @@ def test_incremental_linked_to_parent(auditor, basebackup_dir):
 
     assert "└─ 20261002-100000I" in r.stdout, r.stdout
 
+
+def to_tar(backup):
+    # -Ft layout: data in base.tar, backup_manifest written beside it
+    with tarfile.open(backup / "base.tar", "w") as tar:
+        for entry in sorted(backup.iterdir()):
+            if entry.name not in ("base.tar", "backup_manifest"):
+                tar.add(entry, arcname=entry.name)
+    for entry in list(backup.iterdir()):
+        if entry.name not in ("base.tar", "backup_manifest"):
+            shutil.rmtree(entry) if entry.is_dir() else entry.unlink()
+
+
+def test_tar_manifest_beside_base_tar(auditor, basebackup_dir):
+    root = basebackup_dir("full", "0/2000028", "0/2000100")
+    to_tar(root / "full")
+
+    r = auditor("info", "-B", root, "--backup-id", "20261001-100000")
+
+    assert "Stop LSN:        0/2000100" in r.stdout, r.stdout
+    assert "does not contain" not in r.stderr, r.stderr
