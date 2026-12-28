@@ -113,6 +113,7 @@ typedef struct BackupInfo {
 	char            wal_start_file[64]; /* WAL filename from START WAL LOCATION */
 	char            compress_alg[32];   /* Compression algorithm: none, gzip, zstd, lz4, etc. */
 	char            wal_mode[16];       /* Display label: tool-specific WAL mode */
+	char            wal_tar_file[64];   /* tar archive holding the embedded WAL (not unpacked) */
 	bool            checksum_page_error; /* Tool metadata reports page checksum errors */
 	struct BackupInfo *next;
 } BackupInfo;

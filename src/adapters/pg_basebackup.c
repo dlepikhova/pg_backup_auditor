@@ -43,8 +43,8 @@ static void pg_basebackup_cleanup(BackupInfo *info);
 /* Helper functions */
 static bool is_tar_format(const char *path);
 static bool is_plain_format(const char *path);
-static int parse_manifest_stream(FILE *fp, BackupInfo *info);
-static int parse_backup_manifest(const char *manifest_path, BackupInfo *info);
+static int parse_manifest_stream(FILE *fp, BackupInfo *info, bool *has_wal_status);
+static int parse_backup_manifest(const char *manifest_path, BackupInfo *info, bool *has_wal_status);
 
 /* Implemented in src/validator/pg_basebackup_validator.c */
 ValidationResult* pg_basebackup_validate_structure(BackupInfo *backup);
@@ -332,6 +332,7 @@ pg_basebackup_scan(const char *backup_path)
 					if (stat(wal_tar_path, &wal_st) == 0)
 					{
 						info->wal_bytes = wal_st.st_size;
+						str_copy(info->wal_tar_file, wal_entry->d_name, sizeof(info->wal_tar_file));
 						log_debug("WAL size (%s): %llu bytes", wal_entry->d_name, (unsigned long long)info->wal_bytes);
 						break;
 					}
@@ -345,7 +346,7 @@ pg_basebackup_scan(const char *backup_path)
 	 * backup_method="streamed" refers to the data transfer protocol, not WAL handling.
 	 * "embedded" = WAL files are inside the backup (--wal-method=stream or fetch).
 	 * "none"     = no WAL in backup (--wal-method=none), external archive required. */
-	info->wal_stream = (info->wal_bytes > 0);
+	info->wal_stream = (info->wal_bytes > 0 || info->wal_tar_file[0] != '\0');
 	snprintf(info->wal_mode, sizeof(info->wal_mode), "%s",
 			 info->wal_stream ? "embedded" : "none");
 
@@ -498,9 +499,10 @@ pg_basebackup_read_metadata(const char *backup_path, BackupInfo *info)
 			log_debug("backup_label not found, trying backup_manifest");
 
 			char manifest_path[PATH_MAX];
+			bool has_wal_status;
 			path_join(manifest_path, sizeof(manifest_path), backup_path, "backup_manifest");
 
-			if (parse_backup_manifest(manifest_path, info) == STATUS_OK)
+			if (parse_backup_manifest(manifest_path, info, &has_wal_status) == STATUS_OK)
 			{
 				log_debug("Successfully parsed backup_manifest for pg_combinebackup backup");
 				return STATUS_OK;
@@ -689,21 +691,30 @@ pg_basebackup_read_metadata(const char *backup_path, BackupInfo *info)
 	 * - A tar written to stdout (-D -) carries it inside: extract it.
 	 */
 	char manifest_path[PATH_MAX];
+	bool has_wal_status = false;
 	path_join(manifest_path, sizeof(manifest_path), backup_path, "backup_manifest");
 	if (file_exists(manifest_path))
-		parse_backup_manifest(manifest_path, info);
+		parse_backup_manifest(manifest_path, info, &has_wal_status);
 	else if (is_tar && tar_flag != NULL && tar_path[0] != '\0')
 	{
 		FILE *mfp = tar_popen(tar_flag, tar_path, "backup_manifest");
 		if (mfp != NULL)
 		{
-			parse_manifest_stream(mfp, info);
+			parse_manifest_stream(mfp, info, &has_wal_status);
 			tar_pclose(mfp);
 			log_debug("Extracted backup_manifest from tar: stop_lsn=%llX",
 					  (unsigned long long)info->stop_lsn);
 		}
 		else
 			log_debug("backup_manifest not found in tar archive (PG12 or earlier)");
+	}
+
+	/* -X fetch with -Ft: WAL is inside base.tar */
+	if (is_tar && has_wal_status)
+	{
+		const char *name = strrchr(tar_path, '/');
+		str_copy(info->wal_tar_file, name != NULL ? name + 1 : tar_path,
+				 sizeof(info->wal_tar_file));
 	}
 
 	/* Try to extract node name from directory name
@@ -838,7 +849,7 @@ parse_quoted_lsn(const char *line, const char *key, uint64_t *out)
  * Does NOT set end_time (no path for mtime) — caller sets it if needed.
  */
 static int
-parse_manifest_stream(FILE *fp, BackupInfo *info)
+parse_manifest_stream(FILE *fp, BackupInfo *info, bool *has_wal_status)
 {
 	char   line[2048];
 	bool   found_timeline = false;
@@ -846,8 +857,13 @@ parse_manifest_stream(FILE *fp, BackupInfo *info)
 	bool   found_end_lsn = false;
 	time_t now;
 
+	*has_wal_status = false;
 	while (fgets(line, sizeof(line), fp) != NULL)
 	{
+		/* pg_wal/archive_status/<segment>.done: written only with -X fetch */
+		if (!*has_wal_status && strstr(line, "\"Path\": \"pg_wal/archive_status/") != NULL)
+			*has_wal_status = true;
+
 		/* "Timeline": <number> */
 		if (!found_timeline && strstr(line, "\"Timeline\"") != NULL)
 		{
@@ -883,7 +899,7 @@ parse_manifest_stream(FILE *fp, BackupInfo *info)
 			}
 		}
 
-		/* Stop once we've found all three fields */
+		/* WAL-Ranges come after Files: all fields found means the end */
 		if (found_timeline && found_start_lsn && found_end_lsn)
 			break;
 	}
@@ -921,7 +937,7 @@ parse_manifest_stream(FILE *fp, BackupInfo *info)
 }
 
 static int
-parse_backup_manifest(const char *manifest_path, BackupInfo *info)
+parse_backup_manifest(const char *manifest_path, BackupInfo *info, bool *has_wal_status)
 {
 	FILE       *fp;
 	int         rc;
@@ -934,7 +950,7 @@ parse_backup_manifest(const char *manifest_path, BackupInfo *info)
 		return STATUS_ERROR;
 	}
 
-	rc = parse_manifest_stream(fp, info);
+	rc = parse_manifest_stream(fp, info, has_wal_status);
 	fclose(fp);
 
 	if (rc == STATUS_OK)

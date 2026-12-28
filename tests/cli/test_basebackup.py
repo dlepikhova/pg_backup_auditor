@@ -1,5 +1,6 @@
 """pg_basebackup backups in the formats PostgreSQL writes them."""
 
+import hashlib
 import shutil
 import tarfile
 
@@ -58,3 +59,39 @@ def test_tar_manifest_beside_base_tar(auditor, basebackup_dir):
 
     assert "Stop LSN:        0/2000100" in r.stdout, r.stdout
     assert "does not contain" not in r.stderr, r.stderr
+
+
+def add_manifest_file(backup, path):
+    # Add a Files entry and recompute Manifest-Checksum
+    text = (backup / "backup_manifest").read_text()
+    body = text[:text.index("\"Manifest-Checksum\"")]
+    body = body.replace("\"Files\": [\n", f"\"Files\": [\n{{ \"Path\": \"{path}\", \"Size\": 0 }}\n", 1)
+    checksum = hashlib.sha256(body.encode()).hexdigest()
+    (backup / "backup_manifest").write_text(body + f"\"Manifest-Checksum\": \"{checksum}\"}}\n")
+
+
+def test_tar_stream_wal_reported_not_checked(auditor, basebackup_dir):
+    root = basebackup_dir("full", "0/2000028", "0/2000100")
+    to_tar(root / "full")
+    with tarfile.open(root / "full" / "pg_wal.tar", "w") as tar:
+        info = tarfile.TarInfo(lsn_segment("0/2000000"))
+        tar.addfile(info)
+
+    r = auditor("check", "-B", root, "--level=checksums")
+
+    assert "WAL not checked: it is inside pg_wal.tar" in r.stdout, r.stdout
+    assert "Cannot open WAL archive" not in r.stderr, r.stderr
+
+
+def test_tar_fetch_wal_inside_base_tar(auditor, basebackup_dir):
+    # -X fetch -Ft: WAL in base.tar, archive_status entries in the manifest
+    root = basebackup_dir("full", "0/2000028", "0/2000100")
+    add_manifest_file(root / "full", f"pg_wal/archive_status/{lsn_segment('0/2000000')}.done")
+    to_tar(root / "full")
+
+    listing = auditor("list", "-B", root)
+    r = auditor("check", "-B", root, "--level=checksums")
+
+    assert "embedded" in listing.stdout, listing.stdout
+    assert "WAL not checked: it is inside base.tar" in r.stdout, r.stdout
+    assert "Missing pg_wal.tar" not in r.stdout, r.stdout
