@@ -635,9 +635,8 @@ pg_basebackup_read_metadata(const char *backup_path, BackupInfo *info)
 
 			info->timeline = (TimeLineID)atoi(value);
 		}
-		/* INCREMENTAL FROM LSN: 0/6000028 (PostgreSQL 17+)
-		 * This LSN equals the stop_lsn of the parent backup.
-		 * Stored in redo_lsn; fs_scanner uses it to set parent_backup_id. */
+		/* INCREMENTAL FROM LSN: 0/6000028 (PostgreSQL 17+): start LSN of the
+		 * parent backup; fs_scanner uses it to set parent_backup_id */
 		else if (strncmp(line, "INCREMENTAL FROM LSN:", 21) == 0)
 		{
 			is_incremental = true;
@@ -646,7 +645,7 @@ pg_basebackup_read_metadata(const char *backup_path, BackupInfo *info)
 				value++;
 			unsigned int hi, lo;
 			if (sscanf(value, "%X/%X", &hi, &lo) == 2)
-				info->redo_lsn = ((uint64_t)hi << 32) | lo;
+				info->incremental_from_lsn = ((uint64_t)hi << 32) | lo;
 		}
 	}
 

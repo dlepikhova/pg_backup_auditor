@@ -140,10 +140,10 @@ scan_directory_recursive(const char *dir_path, BackupInfo **backup_list, int dep
  * link_incremental_chains — post-scan pass for pg_basebackup 17+ incrementals.
  *
  * pg_basebackup does not store a parent backup ID; instead, backup_label
- * contains "INCREMENTAL FROM LSN: X/X" which equals the stop_lsn of the
- * parent.  The adapter stores this value in redo_lsn.  Here we match it
- * against stop_lsn of other backups and populate parent_backup_id so that
- * the tree display in cmd_list works uniformly across all tools.
+ * contains "INCREMENTAL FROM LSN: X/X", the start LSN of the parent
+ * (incremental_from_lsn).  Here we match it against start_lsn of other
+ * backups and populate parent_backup_id so that the tree display in
+ * cmd_list works uniformly across all tools.
  */
 static void
 link_incremental_chains(BackupInfo *list)
@@ -157,24 +157,21 @@ link_incremental_chains(BackupInfo *list)
 			continue;
 		if (incr->parent_backup_id[0] != '\0')
 			continue;  /* already linked */
-		if (incr->redo_lsn == 0)
+		if (incr->incremental_from_lsn == 0)
 			continue;
 
-		/* Find backup whose start_lsn matches this incremental's redo_lsn.
-		 * INCREMENTAL FROM LSN in backup_label is the checkpoint LSN at the
-		 * start of the previous backup, i.e. its start_lsn. */
 		for (candidate = list; candidate != NULL; candidate = candidate->next)
 		{
 			if (candidate == incr)
 				continue;
-			if (candidate->start_lsn == incr->redo_lsn)
+			if (candidate->start_lsn == incr->incremental_from_lsn)
 			{
 				snprintf(incr->parent_backup_id, sizeof(incr->parent_backup_id),
 						 "%s", candidate->backup_id);
 				log_debug("Linked incremental %s → parent %s (via LSN %lX/%X)",
 						  incr->backup_id, candidate->backup_id,
-						  (unsigned long)(incr->redo_lsn >> 32),
-						  (unsigned int)(incr->redo_lsn & 0xFFFFFFFF));
+						  (unsigned long)(incr->incremental_from_lsn >> 32),
+						  (unsigned int)(incr->incremental_from_lsn & 0xFFFFFFFF));
 				break;
 			}
 		}

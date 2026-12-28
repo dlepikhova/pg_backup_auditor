@@ -97,6 +97,7 @@ typedef struct BackupInfo {
 	XLogRecPtr      start_lsn;
 	XLogRecPtr      stop_lsn;
 	XLogRecPtr      redo_lsn;       /* START WAL LOCATION from database/backup_label; 0 if unknown */
+	XLogRecPtr      incremental_from_lsn;   /* INCREMENTAL FROM LSN of pg_basebackup 17+: start LSN of the parent */
 	TimeLineID      timeline;
 	uint32_t        pg_version;
 	char            tool_version[32];   /* pg_probackup/pg_basebackup version */
