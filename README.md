@@ -370,7 +370,7 @@ pg_basebackup and pg_probackup adapters work with the PostgreSQL version that cr
 ## Known Limitations
 
 - **pgBackRest WAL**: pgBackRest stores WAL in subdirectories with hash-suffixed compressed filenames — this format cannot be scanned by the WAL validator. WAL checks are skipped for pgBackRest backups, and `check` and `audit` report the pgBackRest WAL archive as NOT CHECKED.
-- **pg_basebackup tar format**: per-file checksums inside tar archives require unpacking and are not verified. The manifest self-checksum is still validated.
+- **pg_basebackup tar format**: per-file checksums inside tar archives require unpacking and are not verified. The manifest self-checksum is still validated. WAL inside the backup (`pg_wal.tar` with `-X stream`, `base.tar` with `-X fetch`) is not checked either and `check` reports it as not checked; with `--wal-archive` the backup's WAL range is checked against that archive.
 - **`tool_version`**: populated for pgBackRest (`backrest-version` from `backup.info`); not yet implemented for pg_basebackup and pg_probackup.
 - **pg_basebackup incremental (PG17+)**: incremental backups created with `pg_basebackup --incremental` are detected and chain-linked via LSN; full chain validation is not yet implemented.
 - **pg_combinebackup (PG17+)**: backups produced by `pg_combinebackup` have `backup_manifest` but no `backup_label`. Metadata parsing from `backup_manifest` is not yet implemented; these backups are listed with status ERROR.

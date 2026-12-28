@@ -342,12 +342,24 @@ validate_single_backup(BackupInfo *backup, WALArchiveInfo *wal_info,
 					free_validation_result(hr);
 				}
 			}
+			else if (backup->wal_tar_file[0] != '\0')
+			{
+				char msg[256];
+				snprintf(msg, sizeof(msg),
+						 "WAL not checked: it is inside %s, tar archives are not "
+						 "unpacked (give --wal-archive to check against an archive)",
+						 backup->wal_tar_file);
+				add_warning(result, msg);
+			}
 			else if (backup->wal_stream)
 			{
 				add_warning(result,
-							"WAL not verified: stream backup with no "
-							"accessible WAL (database/pg_wal/ missing or "
-							"empty, and no --wal-archive provided)");
+							backup->tool == BACKUP_TOOL_PG_BASEBACKUP
+							? "WAL not verified: stream backup with no accessible WAL "
+							  "(pg_wal/ missing or empty, and no --wal-archive provided)"
+							: "WAL not verified: stream backup with no "
+							  "accessible WAL (database/pg_wal/ missing or "
+							  "empty, and no --wal-archive provided)");
 			}
 		}
 	}

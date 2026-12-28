@@ -90,38 +90,6 @@ has_tar_file(const char *backup_path, const char *prefix)
 	return found;
 }
 
-/*
- * find_tar_file — find the full path of the first file whose name starts
- * with the given prefix inside backup_path.  Writes into out (size outsz).
- * Returns true if found.
- */
-static bool
-find_tar_file(const char *backup_path, const char *prefix,
-			  char *out, size_t outsz)
-{
-	DIR           *dir;
-	struct dirent *entry;
-	bool           found = false;
-	size_t         plen  = strlen(prefix);
-
-	dir = opendir(backup_path);
-	if (dir == NULL)
-		return false;
-
-	while ((entry = readdir(dir)) != NULL)
-	{
-		if (strncmp(entry->d_name, prefix, plen) == 0)
-		{
-			path_join(out, outsz, backup_path, entry->d_name);
-			found = true;
-			break;
-		}
-	}
-
-	closedir(dir);
-	return found;
-}
-
 /* ------------------------------------------------------------------ *
  * pg_basebackup_validate_structure
  *
@@ -164,7 +132,9 @@ pg_basebackup_validate_structure(BackupInfo *backup)
 		if (!has_tar_file(backup->backup_path, "base.tar"))
 			add_error(result, "Missing base.tar* (main data tarball)");
 
-		if (backup->wal_stream && !has_tar_file(backup->backup_path, "pg_wal.tar"))
+		/* -X fetch puts WAL into base.tar, there is no pg_wal.tar then */
+		if (backup->wal_stream && strncmp(backup->wal_tar_file, "base.tar", 8) != 0 &&
+			!has_tar_file(backup->backup_path, "pg_wal.tar"))
 			add_warning(result,
 						"Missing pg_wal.tar* (expected for stream backup)");
 	}
@@ -217,8 +187,8 @@ pg_basebackup_validate_structure(BackupInfo *backup)
  * pg_basebackup_get_embedded_wal
  *
  * For plain format stream backups: scan pg_wal/ directory.
- * For tar format stream backups: scan the directory for pg_wal.tar*
- *   and pass it to scan_wal_archive (which handles tar scanning).
+ * Tar format: WAL inside pg_wal.tar* or base.tar* is not unpacked, NULL
+ *   (the caller reports it as not checked, see wal_tar_file).
  * Archive-mode backups return NULL.
  * ------------------------------------------------------------------ */
 WALArchiveInfo*
@@ -232,13 +202,8 @@ pg_basebackup_get_embedded_wal(BackupInfo *backup)
 	if (!backup->wal_stream)
 		return NULL;
 
-	/* Tar format: pg_wal.tar* */
 	if (has_tar_file(backup->backup_path, "base.tar"))
-	{
-		if (find_tar_file(backup->backup_path, "pg_wal.tar", path, sizeof(path)))
-			return scan_wal_archive(path);
 		return NULL;
-	}
 
 	/* Plain format: pg_wal/ directory */
 	path_join(path, sizeof(path), backup->backup_path, "pg_wal");
