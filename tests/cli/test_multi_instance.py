@@ -130,3 +130,30 @@ def test_pgbackrest_not_checked_against_probackup_archive(auditor, probackup_cat
         assert "pgBackRest WAL archive format is not scanned" in r.stdout, r.stdout
         assert "000000010000000000000009" not in r.stdout
         assert "→ 20261001-110000F" not in r.stdout
+
+
+def test_probackup_backup_id_checks_own_archive_only(auditor, probackup_catalog):
+    root = two_probackup_instances(probackup_catalog)
+
+    r = auditor("check", "-B", root, "--level=checksums", "--backup-id", "A002")
+
+    # The gap in node2's archive does not belong to A002 of node1
+    # (fixture backups have no data files, so the result itself is FAILED)
+    assert "pg_probackup, instance node2" not in r.stdout, r.stdout
+    assert "B001" not in r.stdout and "B002" not in r.stdout
+    assert "gaps between A001 and A002 (2 completed backups)" in r.stdout
+
+
+def test_probackup_backup_id_in_two_instances(auditor, probackup_catalog):
+    # Same ID in both instances; node2 lacks the segment its A001 needs
+    root = probackup_catalog(archive_backup("A001", "0/2000028", "0/2000100"),
+                             wal=segments("0/2000000"))
+    probackup_catalog(archive_backup("A001", "0/3000028", "0/3000100"),
+                      instance="node2", wal=segments("0/2000000"))
+
+    r = auditor("check", "-B", root, "--level=checksums", "--backup-id", "A001")
+
+    assert "A001 (pg_probackup, instance node1)" in r.stdout, r.stdout
+    assert "A001 (pg_probackup, instance node2)" in r.stdout
+    assert lsn_segment("0/3000000") in r.stdout
+    assert r.returncode == 2

@@ -210,7 +210,7 @@ pg_backup_auditor check --backup-dir=PATH [OPTIONS]
 | Option | Description |
 |--------|-------------|
 | `--backup-dir=PATH, -B PATH` | Backup directory (required) |
-| `--backup-id=ID, -i ID` | Validate only specified backup |
+| `--backup-id=ID, -i ID` | Validate only specified backup and its WAL archive |
 | `--wal-archive=PATH, -w PATH` | External WAL archive (for level 3+) |
 | `--level=LEVEL, -l LEVEL` | Validation level (default: `standard`) |
 | `--skip-wal` | Skip all WAL checks |

@@ -242,6 +242,17 @@ in_group(const BackupInfo *backup, const void *group)
 	return wal_archive_group_has(group, backup);
 }
 
+/* Whether group holds a backup with this ID */
+static bool
+group_has_backup_id(const WalArchiveGroup *group, BackupInfo *backups,
+					const char *backup_id)
+{
+	for (BackupInfo *b = backups; b != NULL; b = b->next)
+		if (strcmp(b->backup_id, backup_id) == 0 && wal_archive_group_has(group, b))
+			return true;
+	return false;
+}
+
 /*
  * WAL archive checks of one group: WAL between its backups, archive
  * continuity and, at level full, every segment header.  Returns errors.
@@ -458,9 +469,12 @@ cmd_check_main(int argc, char **argv)
 				continue;
 
 			backup_count++;
-			printf("\n%sBackup:%s %s (%s)\n",
+			printf("\n%sBackup:%s %s (%s",
 				   use_color ? COLOR_BOLD : "", use_color ? COLOR_RESET : "",
 				   cur->backup_id, backup_tool_to_string(cur->tool));
+			if (cur->instance_name[0] != '\0')
+				printf(", instance %s", cur->instance_name);
+			printf(")\n");
 
 			const char *hint = skip_hint(cur->status);
 			if (hint != NULL)
@@ -485,7 +499,7 @@ cmd_check_main(int argc, char **argv)
 					free_validation_result(result);
 				}
 			}
-			break;
+			/* The same ID may exist in several instances: check each */
 		}
 	}
 	else
@@ -588,6 +602,11 @@ cmd_check_main(int argc, char **argv)
 		for (int gi = 0; gi < wal_groups->count; gi++)
 		{
 			WalArchiveGroup *group = &wal_groups->groups[gi];
+
+			/* --backup-id: only the archives of the selected backups */
+			if (opts.backup_id != NULL &&
+				!group_has_backup_id(group, backups, opts.backup_id))
+				continue;
 
 			if (group->wal_info != NULL || group->not_scanned ||
 				wal_archive_group_missing(group))
