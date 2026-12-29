@@ -247,7 +247,8 @@ in_group(const BackupInfo *backup, const void *group)
  * continuity and, at level full, every segment header.  Returns errors.
  */
 static int
-check_group_archive(WalArchiveGroup *group, BackupInfo *backups, ValidationLevel level)
+check_group_archive(WalArchiveGroup *group, BackupInfo *backups, ValidationLevel level,
+					int *warnings)
 {
 	WALArchiveInfo *wal_info = group->wal_info;
 	int             errors = 0;
@@ -273,7 +274,7 @@ check_group_archive(WalArchiveGroup *group, BackupInfo *backups, ValidationLevel
 		wal_archive_group_problem(group, problem, sizeof(problem));
 		printf("  %s[ERROR]%s %s\n",
 			   use_color ? COLOR_RED : "", use_color ? COLOR_RESET : "", problem);
-		printf("  %s[NOT CHECKED]%s WAL restore chain: no WAL archive\n",
+		printf("  %s[NOT CHECKED]%s WAL between backups: no WAL archive\n",
 			   use_color ? COLOR_YELLOW : "", use_color ? COLOR_RESET : "");
 		return 1;
 	}
@@ -296,12 +297,15 @@ check_group_archive(WalArchiveGroup *group, BackupInfo *backups, ValidationLevel
 		check_wal_restore_chain_filtered(backups, wal_info, in_group, group, &chain);
 	if (chain_result != NULL)
 	{
-		if (chain_result->error_count > 0)
+		/* Gaps break point-in-time recovery across them, not a restore */
+		if (chain_result->warning_count > 0)
 		{
-			printf("  %s[ERROR]%s WAL restore chain incomplete:\n",
-				   use_color ? COLOR_RED : "", use_color ? COLOR_RESET : "");
-			for (int i = 0; i < chain_result->error_count; i++)
-				printf("          %s\n", chain_result->errors[i]);
+			printf("  %s[WARNING]%s WAL between backups has gaps, point-in-time "
+				   "recovery is not possible across them:\n",
+				   use_color ? COLOR_YELLOW : "", use_color ? COLOR_RESET : "");
+			for (int i = 0; i < chain_result->warning_count; i++)
+				printf("          %s\n", chain_result->warnings[i]);
+			*warnings += chain_result->warning_count;
 			if (chain_has_stream)
 				printf("  %s[NOTE]%s Chain contains stream backups — WAL stored inside "
 					   "a stream backup restores only that backup; recovery past it "
@@ -310,7 +314,7 @@ check_group_archive(WalArchiveGroup *group, BackupInfo *backups, ValidationLevel
 		}
 		else if (chain.backup_count < 2)
 		{
-			printf("  %s[NOT CHECKED]%s WAL restore chain: needs at least 2 completed "
+			printf("  %s[NOT CHECKED]%s WAL between backups: needs at least 2 completed "
 				   "backups (OK, DONE or WARNING), found %d%s%s\n",
 				   use_color ? COLOR_YELLOW : "", use_color ? COLOR_RESET : "",
 				   chain.backup_count,
@@ -319,24 +323,25 @@ check_group_archive(WalArchiveGroup *group, BackupInfo *backups, ValidationLevel
 		}
 		else
 		{
-			printf("  %s[OK]%s WAL restore chain: no WAL gaps between %s and %s "
+			printf("  %s[OK]%s WAL between backups: no gaps between %s and %s "
 				   "(%d completed backups)\n",
 				   use_color ? COLOR_GREEN : "", use_color ? COLOR_RESET : "",
 				   chain.first->backup_id, chain.last->backup_id, chain.backup_count);
 		}
-		errors += chain_result->error_count;
 		free_validation_result(chain_result);
 	}
 
 	ValidationResult *cont_result = check_wal_continuity(wal_info);
 	if (cont_result != NULL)
 	{
-		if (cont_result->error_count > 0)
+		if (cont_result->warning_count > 0)
 		{
-			printf("  %s[ERROR]%s WAL archive has gaps:\n",
-				   use_color ? COLOR_RED : "", use_color ? COLOR_RESET : "");
-			for (int i = 0; i < cont_result->error_count; i++)
-				printf("          %s\n", cont_result->errors[i]);
+			printf("  %s[WARNING]%s WAL archive has gaps, point-in-time recovery is "
+				   "not possible across them:\n",
+				   use_color ? COLOR_YELLOW : "", use_color ? COLOR_RESET : "");
+			for (int i = 0; i < cont_result->warning_count; i++)
+				printf("          %s\n", cont_result->warnings[i]);
+			*warnings += cont_result->warning_count;
 		}
 		else
 		{
@@ -345,7 +350,6 @@ check_group_archive(WalArchiveGroup *group, BackupInfo *backups, ValidationLevel
 				   wal_info->segment_count,
 				   wal_info->segment_count == 1 ? "" : "s");
 		}
-		errors += cont_result->error_count;
 		free_validation_result(cont_result);
 	}
 
@@ -587,7 +591,8 @@ cmd_check_main(int argc, char **argv)
 
 			if (group->wal_info != NULL || group->not_scanned ||
 				wal_archive_group_missing(group))
-				total_errors += check_group_archive(group, backups, opts.level);
+				total_errors += check_group_archive(group, backups, opts.level,
+													&total_warnings);
 		}
 	}
 

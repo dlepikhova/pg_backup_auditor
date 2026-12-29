@@ -44,7 +44,7 @@ def test_probackup_instances_use_own_archive(auditor, probackup_catalog):
         assert "pg_probackup, instance node1" in r.stdout, r.stdout
         assert "pg_probackup, instance node2" in r.stdout
         assert "wal/node1" in r.stdout and "wal/node2" in r.stdout
-        assert "no WAL gaps between A001 and A002 (2 completed backups)" in r.stdout
+        assert "gaps between A001 and A002 (2 completed backups)" in r.stdout
 
 
 def test_probackup_instances_no_gap_across_instances(auditor, probackup_catalog):
@@ -56,7 +56,7 @@ def test_probackup_instances_no_gap_across_instances(auditor, probackup_catalog)
         # Backups of different instances are never compared; the gap in
         # node2's own archive (...04-...07) is reported between its backups
         assert "A002 (stop=0/5000100) → B002" not in r.stdout, r.stdout
-        assert "backup B001 (stop=0/3000100) → B002 (start=0/8000028)" in r.stdout
+        assert "B001 (stop=0/3000100) → B002 (start=0/8000028)" in r.stdout
 
 
 # ------------------------------------------------------------------ pgBackRest

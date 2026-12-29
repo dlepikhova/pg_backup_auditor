@@ -14,7 +14,7 @@
 - **Backup validation** with 4 levels (basic → standard → checksums → full):
   - Level 1 (basic): on-disk structure — required files and directories, backup chain integrity
   - Level 2 (standard): metadata consistency — timestamps, LSN range, timeline, pg version
-  - Level 3 (checksums): per-file checksums + WAL availability, continuity, restore chain, header validation
+  - Level 3 (checksums): per-file checksums + WAL availability, continuity, WAL between backups, header validation
   - Level 4 (full): archive-wide WAL header scan (detects segment swaps outside backup LSN ranges)
 - **Per-tool structure checks**:
   - pg_basebackup: `base/`, `global/pg_control`, `PG_VERSION`, `backup_label`/`backup_manifest`; `pg_wal/` or `pg_wal.tar*` (stream mode)
@@ -221,7 +221,7 @@ pg_backup_auditor check --backup-dir=PATH [OPTIONS]
 |-------|------|--------|
 | 1 | `basic` | On-disk structure, backup chain integrity |
 | 2 | `standard` | Timestamps, LSN range, timeline, pg version *(default)* |
-| 3 | `checksums` | Per-file checksums, WAL availability, continuity, restore chain, header validation |
+| 3 | `checksums` | Per-file checksums, WAL availability, continuity, WAL between backups, header validation |
 | 4 | `full` | All previous + archive-wide WAL header scan |
 
 **Backup statuses.** Statuses come from the backup tool's own metadata. OK, DONE and WARNING are treated as usable, following pg_probackup, which restores and validates only OK and DONE backups. `check` skips ERROR, CORRUPT, DELETING and DELETED backups, and MERGING and MERGED backups with a hint to rerun `pg_probackup merge`. A status the tool does not recognize is shown as UNKNOWN and reported as a validation error.
@@ -260,7 +260,7 @@ pg_backup_auditor audit --backup-dir=PATH [OPTIONS]
 | **Anomalies** | Backups with unusual patterns (size, duration). Size >2x average always reported; size <0.5x average only with `--detect-size-small` |
 | **WAL** | Archive statistics: total segments, size, and whether WAL is present between consecutive completed backups (OK, DONE or WARNING). With fewer than two such backups the coverage is reported as NOT CHECKED. The archive of pg_probackup archive-mode backups is taken from the catalog (`wal/<instance>`); if it is absent or unreadable, the coverage is NOT FOUND and the chains with such backups are BROKEN, since they cannot be restored. For stream backups and pg_basebackup the archive is checked only with `--wal-archive` or when found next to the backup |
 | **STORAGE** | Capacity summary: total backup size, disk usage, in-progress RUNNING backups |
-| **Verdict** | Overall assessment: **OK** (healthy chains, good coverage), **WARNING** (RPO gaps exist), or **CRITICAL** (missing backups, WAL gaps) |
+| **Verdict** | Overall assessment: **OK** (healthy chains, good coverage), **WARNING** (chains are restorable, but there are RPO gaps or WAL gaps between backups, so point-in-time recovery is not possible across them), or **CRITICAL** (a chain cannot be restored) |
 
 **RPO (Recovery Point Objective):**
 - Time window between consecutive backups in a chain
@@ -407,7 +407,7 @@ CI runs in two sets:
 - **Fast** (`ci-fast.yml`, every push to any branch): Ubuntu 24.04 + GCC and macOS + Clang; Makefile and meson builds, CLI, unit and integration tests, sanitizers.
 - **Full** (`ci-full.yml`, pull requests to `main` and pushes to `main`): Ubuntu 22.04/24.04 with GCC and Clang, Valgrind leak check, coverage report.
 
-Test suite covers: WAL validator (availability, continuity, restore chain, headers, CRC32C, segment size, stream WAL), backup validator (structure, metadata, checksums for all three tools, chain validation), adapters (pg_basebackup, pg_probackup, pgBackRest — scan, metadata, WAL path), common utilities (string_utils, xlog, INI parser, fs_scanner).
+Test suite covers: WAL validator (availability, continuity, WAL between backups, headers, CRC32C, segment size, stream WAL), backup validator (structure, metadata, checksums for all three tools, chain validation), adapters (pg_basebackup, pg_probackup, pgBackRest — scan, metadata, WAL path), common utilities (string_utils, xlog, INI parser, fs_scanner).
 
 ## Documentation
 

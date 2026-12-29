@@ -33,7 +33,7 @@ def test_probackup_archive_complete(auditor, probackup_catalog, cmd):
     r = auditor(*args)
 
     assert "Missing WAL segment" not in r.stdout, r.stdout
-    assert "no WAL gaps between TST001 and TST002 (2 completed backups)" in r.stdout, r.stdout
+    assert "gaps between TST001 and TST002 (2 completed backups)" in r.stdout, r.stdout
     if cmd == "check":
         assert "WAL archive: no gaps detected (4 segments)" in r.stdout, r.stdout
 
@@ -43,7 +43,7 @@ def test_probackup_missing_segment_named(auditor, probackup_catalog):
 
     r = auditor("check", "-B", catalog, "--level=checksums")
 
-    assert f"missing bridge segment {MISSING}" in r.stdout, r.stdout
+    assert f"missing segment {MISSING}" in r.stdout, r.stdout
     assert f"WAL gap: missing segment {MISSING}" in r.stdout, r.stdout
 
 
