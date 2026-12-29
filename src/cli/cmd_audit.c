@@ -122,24 +122,6 @@ validate_options(const AuditOptions *opts)
  * ------------------------------------------------------------------ */
 
 static void
-format_duration(time_t seconds, char *buf, size_t size)
-{
-	if (seconds < 0)
-		seconds = 0;
-	long s     = (long)seconds;
-	long days  = s / 86400; s %= 86400;
-	long hours = s / 3600;  s %= 3600;
-	long mins  = s / 60;
-
-	if (days > 0)
-		snprintf(buf, size, "%ldd %ldh %ldm", days, hours, mins);
-	else if (hours > 0)
-		snprintf(buf, size, "%ldh %ldm", hours, mins);
-	else
-		snprintf(buf, size, "%ldm", mins);
-}
-
-static void
 format_bytes(uint64_t bytes, char *buf, size_t size)
 {
 	if (bytes >= (uint64_t)1024 * 1024 * 1024)
@@ -651,7 +633,7 @@ print_chain_audit(const BackupChain *chain, int chain_num, const WalArchiveGroup
 		/* RPO gap: time elapsed since last completed backup */
 		time_t now = time(NULL);
 		char   dur[32];
-		format_duration((time_t)difftime(now, last_end), dur, sizeof(dur));
+		format_duration((int64_t)difftime(now, last_end), dur, sizeof(dur));
 		printf("  RPO gap:                 %s\n", dur);
 	}
 	else
@@ -676,6 +658,7 @@ print_anomalies_section(const AnomalyList *anomalies)
 
 	const char *col = use_color ? COLOR_CYAN : "";
 	const char *rst = use_color ? COLOR_RESET : "";
+	const char *ncol = use_color ? COLOR_CYAN : "";
 	printf("%sAnomalies%s\n", col, rst);
 	printf("  Detected unusual backup patterns:\n");
 
@@ -688,31 +671,31 @@ print_anomalies_section(const AnomalyList *anomalies)
 		{
 			format_bytes(rec->value, val_str, sizeof(val_str));
 			format_bytes(rec->avg, avg_str, sizeof(avg_str));
-			printf("  - %s: size %s (%.1fx larger than avg %s)\n",
-				   rec->backup_id, val_str, rec->multiplier, avg_str);
+			printf("  %s[NOTICE]%s %s: size %s (%.1fx larger than avg %s)\n",
+				   ncol, rst, rec->backup_id, val_str, rec->multiplier, avg_str);
 		}
 		else if (strcmp(rec->anomaly_type, "size_small") == 0)
 		{
 			format_bytes(rec->value, val_str, sizeof(val_str));
 			format_bytes(rec->avg, avg_str, sizeof(avg_str));
-			printf("  - %s: size %s (%.1fx smaller than avg %s)\n",
-				   rec->backup_id, val_str, rec->multiplier, avg_str);
+			printf("  %s[NOTICE]%s %s: size %s (%.1fx smaller than avg %s)\n",
+				   ncol, rst, rec->backup_id, val_str, rec->multiplier, avg_str);
 		}
 		else if (strcmp(rec->anomaly_type, "duration_long") == 0)
 		{
 			char dur_str[32], avg_dur_str[32];
-			format_duration((time_t)rec->value, dur_str, sizeof(dur_str));
-			format_duration((time_t)rec->avg, avg_dur_str, sizeof(avg_dur_str));
-			printf("  - %s: took %s (%.1fx longer than avg %s)\n",
-				   rec->backup_id, dur_str, rec->multiplier, avg_dur_str);
+			format_duration((int64_t)rec->value, dur_str, sizeof(dur_str));
+			format_duration((int64_t)rec->avg, avg_dur_str, sizeof(avg_dur_str));
+			printf("  %s[NOTICE]%s %s: took %s (%.1fx longer than avg %s)\n",
+				   ncol, rst, rec->backup_id, dur_str, rec->multiplier, avg_dur_str);
 		}
 		else if (strcmp(rec->anomaly_type, "duration_short") == 0)
 		{
 			char dur_str[32], avg_dur_str[32];
-			format_duration((time_t)rec->value, dur_str, sizeof(dur_str));
-			format_duration((time_t)rec->avg, avg_dur_str, sizeof(avg_dur_str));
-			printf("  - %s: took %s (%.1fx faster than avg %s)\n",
-				   rec->backup_id, dur_str, rec->multiplier, avg_dur_str);
+			format_duration((int64_t)rec->value, dur_str, sizeof(dur_str));
+			format_duration((int64_t)rec->avg, avg_dur_str, sizeof(avg_dur_str));
+			printf("  %s[NOTICE]%s %s: took %s (%.1fx faster than avg %s)\n",
+				   ncol, rst, rec->backup_id, dur_str, rec->multiplier, avg_dur_str);
 		}
 	}
 }
@@ -1046,10 +1029,11 @@ cmd_audit_main(int argc, char **argv)
 	}
 	if (anomalies != NULL && anomalies->count > 0)
 	{
+		/* Notices: unusual, but nothing to restore or RPO, so not the verdict */
 		print_anomalies_section(anomalies);
 		printf("────────────────────────────────────────────────────────────────\n");
-		has_degraded = true;
 	}
+	int notice_count = anomalies != NULL ? anomalies->count : 0;
 
 	/* WAL section */
 	wal_ok = print_wal_section(wal_groups, backups);
@@ -1090,6 +1074,8 @@ cmd_audit_main(int argc, char **argv)
 		printf("%s✓ Verdict: OK%s\n", col, rst);
 		printf("  All backup chains are healthy and restorable.\n");
 	}
+	if (notice_count > 0)
+		printf("  %d notice%s in Anomalies\n", notice_count, notice_count == 1 ? "" : "s");
 
 	/* Cleanup */
 	if (anomalies != NULL)

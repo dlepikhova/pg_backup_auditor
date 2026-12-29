@@ -110,7 +110,7 @@ pg_backup_auditor audit -B /var/lib/pgbackup --detect-size-small
 pg_backup_auditor audit -B /var/lib/pgbackup
 ```
 
-Look at the Verdict line (OK / WARNING / CRITICAL) and CHAINS status. The Anomalies section flags backups with unusual size or duration.
+Look at the Verdict line (OK / WARNING / CRITICAL) and CHAINS status. The Anomalies section lists backups with unusual size or duration as notices; they do not affect the verdict.
 
 ### Investigate a specific backup after a failed restore
 
@@ -257,7 +257,7 @@ pg_backup_auditor audit --backup-dir=PATH [OPTIONS]
 |---------|-------------|
 | **CHAINS** | Per-chain analysis: status (OK/WARNING/ERROR), WAL mode (stream/archive/mixed), oldest/latest recovery point, RPO gap between backups |
 | **Orphaned** | Incremental/differential backups without a parent FULL backup — these cannot be used for recovery |
-| **Anomalies** | Backups with unusual patterns (size, duration). Size >2x average always reported; size <0.5x average only with `--detect-size-small` |
+| **Anomalies** | Backups with unusual patterns (size, duration), shown as NOTICE: worth a look, but they do not affect the verdict. Size >2x average always reported; size <0.5x average only with `--detect-size-small` |
 | **WAL** | Archive statistics: total segments, size, and whether WAL is present between consecutive completed backups (OK, DONE or WARNING). With fewer than two such backups the coverage is reported as NOT CHECKED. The archive of pg_probackup archive-mode backups is taken from the catalog (`wal/<instance>`); if it is absent or unreadable, the coverage is NOT FOUND and the chains with such backups are BROKEN, since they cannot be restored. For stream backups and pg_basebackup the archive is checked only with `--wal-archive` or when found next to the backup |
 | **STORAGE** | Capacity summary: total backup size, disk usage, in-progress RUNNING backups |
 | **Verdict** | Overall assessment: **OK** (healthy chains, good coverage), **WARNING** (chains are restorable, but there are RPO gaps or WAL gaps between backups, so point-in-time recovery is not possible across them), or **CRITICAL** (a chain cannot be restored) |

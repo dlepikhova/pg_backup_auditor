@@ -149,23 +149,6 @@ format_bytes(uint64_t bytes, char *buf, size_t size)
 }
 
 
-static void
-format_duration(double seconds, char *buf, size_t size)
-{
-	if (seconds < 0)
-	{
-		snprintf(buf, size, "N/A");
-		return;
-	}
-	int secs = (int)seconds;
-	if (secs >= 3600)
-		snprintf(buf, size, "%dh %dm", secs / 3600, (secs % 3600) / 60);
-	else if (secs >= 60)
-		snprintf(buf, size, "%dm %ds", secs / 60, secs % 60);
-	else
-		snprintf(buf, size, "%ds", secs);
-}
-
 /*
  * Format a signed byte count for growth deltas: "+150 MB", "-20 MB", "+0 B".
  * Sign is always shown so positive growth and shrinkage are visually distinct.
@@ -653,7 +636,7 @@ cmd_stat_main(int argc, char **argv)
 		snprintf(count_str, sizeof(count_str), "%d", g->count);
 		format_bytes(g->total_bytes, total_str, sizeof(total_str));
 		format_bytes(avg_bytes, avg_str, sizeof(avg_str));
-		format_duration(avg_dur, dur_str, sizeof(dur_str));
+		format_duration((int64_t)avg_dur, dur_str, sizeof(dur_str));
 		format_interval(avg_interval, interval_str, sizeof(interval_str));
 		snprintf(ok_pct_str, sizeof(ok_pct_str), "%d%%",
 				 g->count > 0 ? (g->ok_count * 100 / g->count) : 0);

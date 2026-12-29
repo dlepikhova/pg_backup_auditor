@@ -128,28 +128,6 @@ validate_options(const InfoOptions *opts)
 }
 
 static void
-format_duration(time_t start, time_t end, char *buf, size_t bufsize)
-{
-	if (start == 0 || end == 0 || end < start)
-	{
-		snprintf(buf, bufsize, "N/A");
-		return;
-	}
-
-	time_t duration = end - start;
-	int hours = duration / 3600;
-	int minutes = (duration % 3600) / 60;
-	int seconds = duration % 60;
-
-	if (hours > 0)
-		snprintf(buf, bufsize, "%dh %dm %ds", hours, minutes, seconds);
-	else if (minutes > 0)
-		snprintf(buf, bufsize, "%dm %ds", minutes, seconds);
-	else
-		snprintf(buf, bufsize, "%ds", seconds);
-}
-
-static void
 print_backup_info(const BackupInfo *backup)
 {
 	char start_time[64];
@@ -191,7 +169,11 @@ print_backup_info(const BackupInfo *backup)
 	format_local_time(backup->start_time, start_time, sizeof(start_time));
 	format_local_time(backup->end_time, end_time, sizeof(end_time));
 
-	format_duration(backup->start_time, backup->end_time, duration, sizeof(duration));
+	if (backup->start_time == 0 || backup->end_time == 0)
+		str_copy(duration, "N/A", sizeof(duration));
+	else
+		format_duration((int64_t)(backup->end_time - backup->start_time),
+						duration, sizeof(duration));
 
 	printf("  Start Time:      %s\n", start_time);
 	printf("  End Time:        %s\n", end_time);

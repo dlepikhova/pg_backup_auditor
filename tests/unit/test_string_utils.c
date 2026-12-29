@@ -117,6 +117,24 @@ START_TEST(test_str_copy_empty)
 }
 END_TEST
 
+/* format_duration(): seconds are kept below an hour, dropped above it */
+START_TEST(test_format_duration_units)
+{
+	char buf[32];
+
+	format_duration(12, buf, sizeof(buf));
+	ck_assert_str_eq(buf, "12s");
+	format_duration(65, buf, sizeof(buf));
+	ck_assert_str_eq(buf, "1m 5s");
+	format_duration(2 * 3600 + 10 * 60 + 7, buf, sizeof(buf));
+	ck_assert_str_eq(buf, "2h 10m");
+	format_duration(3 * 86400 + 4 * 3600 + 12 * 60, buf, sizeof(buf));
+	ck_assert_str_eq(buf, "3d 4h 12m");
+	format_duration(-1, buf, sizeof(buf));
+	ck_assert_str_eq(buf, "N/A");
+}
+END_TEST
+
 /* Create test suite for string utilities */
 Suite *
 string_utils_suite(void)
@@ -143,6 +161,7 @@ string_utils_suite(void)
 	tcase_add_test(tc_copy, test_str_copy_truncate);
 	tcase_add_test(tc_copy, test_str_copy_exact_fit);
 	tcase_add_test(tc_copy, test_str_copy_empty);
+	tcase_add_test(tc_copy, test_format_duration_units);
 	suite_add_tcase(s, tc_copy);
 
 	return s;

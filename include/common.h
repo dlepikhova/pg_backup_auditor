@@ -75,6 +75,7 @@ extern bool use_color;
 char *str_trim(char *str);
 char **str_split(char *str, char delimiter, int *count);
 void str_copy(char *dest, const char *src, size_t destsize);
+void format_duration(int64_t seconds, char *buf, size_t size);
 
 /* file_utils.c - File system utilities */
 bool file_exists(const char *path);

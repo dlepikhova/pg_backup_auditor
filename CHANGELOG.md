@@ -36,6 +36,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - ROADMAP rewritten around milestones: correctness (v0.4.0), per-cluster foundation (v0.5.0), Barman, more backup tools and parallel checks (v0.6.0), cloud storage (v0.7.0). README links to it instead of keeping its own plan.
 - Times are shown in one format in every command: the output starts with `Times are local to this host (ZONE)`, and every timestamp carries its UTC offset, including the START TIME and END TIME columns of `list`, which are 7 characters wider. README has a new Time zones section.
 - A missing WAL segment between backups, or a gap in the WAL archive, is now a warning, not an error: every backup is still restorable, only point-in-time recovery across the gap is not possible. Previously `check` failed on the WAL between a FULL backup and its incremental, which their restore does not need. `check` reports `WAL between backups` (formerly `WAL restore chain`) and `WAL archive has gaps` as WARNING, `audit` reports Coverage as GAPS with verdict WARNING.
+- `audit` reports anomalies (unusual size or duration) as NOTICE and no longer turns the verdict into WARNING because of them: a healthy catalog got WARNING and exit code 2 when one backup was twice as fast as the others. The verdict is followed by the number of notices.
+- Durations are shown in the largest units that fit, with seconds below an hour (`12s`, `1m 5s`, `2h 10m`). `audit` rounded them to minutes, so short backups were reported as `took 0m (2.2x faster than avg 0m)`.
 
 ### Removed
 
