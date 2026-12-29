@@ -1543,9 +1543,10 @@ END_TEST
  *
  * check_wal_restore_chain() verifies that WAL is continuously available
  * between every consecutive pair of backups on the same timeline.
- * The "bridge" between backup A and backup B is the set of WAL segments
- * in the range [lsn_to_seg(A.stop_lsn)+1, lsn_to_seg(B.start_lsn)-1].
- * If any bridge segment is absent from the archive an error is reported.
+ * Between backup A and backup B it checks the WAL segments in the range
+ * [lsn_to_seg(A.stop_lsn)+1, lsn_to_seg(B.start_lsn)-1].
+ * A segment absent from the archive is a warning: point-in-time recovery is
+ * not possible across it, both backups are still restorable.
  *
  * These tests use in-memory WALArchiveInfo (no real files needed —
  * segment_exists_in_archive() checks the segments[] array, not the fs).
@@ -1638,7 +1639,7 @@ START_TEST(test_chain_single_backup)
 	free_chain(b);
 
 	ck_assert_ptr_nonnull(r);
-	ck_assert_int_eq(r->error_count, 0);
+	ck_assert_int_eq(r->warning_count, 0);
 	free_validation_result(r);
 }
 END_TEST
@@ -1662,21 +1663,21 @@ START_TEST(test_chain_adjacent_backups)
 	free_chain(b1);
 
 	ck_assert_ptr_nonnull(r);
-	ck_assert_int_eq(r->error_count, 0);
+	ck_assert_int_eq(r->warning_count, 0);
 	free_validation_result(r);
 }
 END_TEST
 
 /*
  * B1 is OK, B2 is ORPHAN.  Archive is missing bridge segments 4-7.
- * B2 must be excluded from the chain check → 0 errors.
+ * B2 must be excluded from the chain check → no warnings.
  */
 START_TEST(test_chain_orphan_skipped)
 {
 	BackupInfo     *b2 = make_backup_node("B2", 1, 0x8000000, 0xA000000, NULL);
 	BackupInfo     *b1 = make_backup_node("B1", 1, 0x1000000, 0x3000000, b2);
 	WALArchiveInfo  wi;
-	/* Bridge segments 4-7 absent — would produce 4 errors if B2 were included */
+	/* Segments 4-7 absent — would produce 4 warnings if B2 were included */
 	const uint32_t  segs[] = {1, 2, 3, 8, 9, 10};
 
 	b2->status = BACKUP_STATUS_ORPHAN;
@@ -1687,7 +1688,7 @@ START_TEST(test_chain_orphan_skipped)
 	free_chain(b1);
 
 	ck_assert_ptr_nonnull(r);
-	ck_assert_int_eq(r->error_count, 0);
+	ck_assert_int_eq(r->warning_count, 0);
 	free_validation_result(r);
 }
 END_TEST
@@ -1709,7 +1710,7 @@ START_TEST(test_chain_complete_bridge)
 	free_chain(b1);
 
 	ck_assert_ptr_nonnull(r);
-	ck_assert_int_eq(r->error_count, 0);
+	ck_assert_int_eq(r->warning_count, 0);
 	free_validation_result(r);
 }
 END_TEST
@@ -1732,9 +1733,9 @@ START_TEST(test_chain_missing_inside_middle_backup)
 	free(wi.segments);
 
 	ck_assert_ptr_nonnull(r);
-	ck_assert_int_eq(r->error_count, 1);
-	ck_assert(strstr(r->errors[0], "B2") != NULL);
-	ck_assert(strstr(r->errors[0], "000000010000000000000005") != NULL);
+	ck_assert_int_eq(r->warning_count, 1);
+	ck_assert(strstr(r->warnings[0], "B2") != NULL);
+	ck_assert(strstr(r->warnings[0], "000000010000000000000005") != NULL);
 	ck_assert_int_eq(info.backup_count, 3);
 	ck_assert_str_eq(info.first->backup_id, "B1");
 	ck_assert_str_eq(info.last->backup_id, "B3");
@@ -1745,7 +1746,7 @@ END_TEST
 
 /*
  * Same setup but segments 5 and 6 are missing from the archive.
- * Expected: 2 errors, each mentioning "chain broken" and the backup IDs.
+ * Expected: 2 warnings and no errors, each naming both backups.
  */
 START_TEST(test_chain_missing_bridge)
 {
@@ -1761,10 +1762,11 @@ START_TEST(test_chain_missing_bridge)
 	free_chain(b1);
 
 	ck_assert_ptr_nonnull(r);
-	ck_assert_int_eq(r->error_count, 2);
-	ck_assert(strstr(r->errors[0], "chain broken") != NULL);
-	ck_assert(strstr(r->errors[0], "B1") != NULL);
-	ck_assert(strstr(r->errors[0], "B2") != NULL);
+	ck_assert_int_eq(r->error_count, 0);
+	ck_assert_int_eq(r->warning_count, 2);
+	ck_assert(strstr(r->warnings[0], "missing segment") != NULL);
+	ck_assert(strstr(r->warnings[0], "B1") != NULL);
+	ck_assert(strstr(r->warnings[0], "B2") != NULL);
 	free_validation_result(r);
 }
 END_TEST
@@ -1772,7 +1774,7 @@ END_TEST
 /*
  * Two backups on different timelines; no history file in the archive.
  * check_wal_restore_chain() now attempts to read the history file to find
- * the switch LSN.  Without the file it reports 1 error ("cross-timeline …
+ * the switch LSN.  Without the file it reports 1 warning ("cannot determine …
  * missing or entry … not found").
  */
 START_TEST(test_chain_different_timelines)
@@ -1787,8 +1789,8 @@ START_TEST(test_chain_different_timelines)
 	free_chain(b1);
 
 	ck_assert_ptr_nonnull(r);
-	ck_assert_int_eq(r->error_count, 1);
-	ck_assert(strstr(r->errors[0], "cross-timeline") != NULL);
+	ck_assert_int_eq(r->warning_count, 1);
+	ck_assert(strstr(r->warnings[0], "cannot determine the switch point") != NULL);
 	free_validation_result(r);
 }
 END_TEST
@@ -1882,15 +1884,15 @@ START_TEST(test_xchain_no_history_file)
 	free_chain(prev);
 
 	ck_assert_ptr_nonnull(r);
-	ck_assert_int_eq(r->error_count, 1);
-	ck_assert(strstr(r->errors[0], "cross-timeline") != NULL);
+	ck_assert_int_eq(r->warning_count, 1);
+	ck_assert(strstr(r->warnings[0], "cannot determine the switch point") != NULL);
 	free_validation_result(r);
 }
 END_TEST
 
 /*
  * History file present, all pre- and post-switch bridge segments in archive.
- * Expected: 0 errors.
+ * Expected: no warnings.
  */
 START_TEST(test_xchain_pre_switch_complete)
 {
@@ -1919,14 +1921,14 @@ START_TEST(test_xchain_pre_switch_complete)
 	free_chain(prev);
 
 	ck_assert_ptr_nonnull(r);
-	ck_assert_int_eq(r->error_count, 0);
+	ck_assert_int_eq(r->warning_count, 0);
 	free_validation_result(r);
 }
 END_TEST
 
 /*
  * Segment 4 on tli=1 (pre-switch bridge) is missing from the archive.
- * Expected: 1 error mentioning "pre-switch".
+ * Expected: 1 warning mentioning "pre-switch".
  */
 START_TEST(test_xchain_pre_switch_missing)
 {
@@ -1953,15 +1955,15 @@ START_TEST(test_xchain_pre_switch_missing)
 	free_chain(prev);
 
 	ck_assert_ptr_nonnull(r);
-	ck_assert_int_eq(r->error_count, 1);
-	ck_assert(strstr(r->errors[0], "pre-switch") != NULL);
+	ck_assert_int_eq(r->warning_count, 1);
+	ck_assert(strstr(r->warnings[0], "pre-switch") != NULL);
 	free_validation_result(r);
 }
 END_TEST
 
 /*
  * Segment 7 on tli=2 (post-switch bridge) is missing from the archive.
- * Expected: 1 error mentioning "post-switch".
+ * Expected: 1 warning mentioning "post-switch".
  */
 START_TEST(test_xchain_post_switch_missing)
 {
@@ -1988,8 +1990,8 @@ START_TEST(test_xchain_post_switch_missing)
 	free_chain(prev);
 
 	ck_assert_ptr_nonnull(r);
-	ck_assert_int_eq(r->error_count, 1);
-	ck_assert(strstr(r->errors[0], "post-switch") != NULL);
+	ck_assert_int_eq(r->warning_count, 1);
+	ck_assert(strstr(r->warnings[0], "post-switch") != NULL);
 	free_validation_result(r);
 }
 END_TEST
@@ -2002,7 +2004,7 @@ END_TEST
  * next: tli=2, start_lsn=0x5000000 → next_start_seg = tli=2 seg 5.
  * Post-switch bridge: bridge_cur starts at seg 6, but 6 >= next_start 5 →
  * empty.  Pre-switch bridge: tli=1 seg 5 (stop+1 = 5 ≤ switch = 5).
- * Expected: 0 errors when tli=1 seg 5 is in archive.
+ * Expected: no warnings when tli=1 seg 5 is in archive.
  */
 START_TEST(test_xchain_adjacent_to_switch)
 {
@@ -2028,7 +2030,7 @@ START_TEST(test_xchain_adjacent_to_switch)
 	free_chain(prev);
 
 	ck_assert_ptr_nonnull(r);
-	ck_assert_int_eq(r->error_count, 0);
+	ck_assert_int_eq(r->warning_count, 0);
 	free_validation_result(r);
 }
 END_TEST
@@ -2402,6 +2404,9 @@ has_message(const ValidationResult *r, const char *text)
 	for (int i = 0; i < r->error_count; i++)
 		if (strstr(r->errors[i], text) != NULL)
 			return true;
+	for (int i = 0; i < r->warning_count; i++)
+		if (strstr(r->warnings[i], text) != NULL)
+			return true;
 	return false;
 }
 
@@ -2439,6 +2444,8 @@ START_TEST(test_above_4gb_complete)
 		ck_assert_ptr_nonnull(checks[i]);
 		ck_assert_msg(checks[i]->error_count == 0, "check %d: %s", i,
 					  checks[i]->error_count > 0 ? checks[i]->errors[0] : "");
+		ck_assert_msg(checks[i]->warning_count == 0, "check %d: %s", i,
+					  checks[i]->warning_count > 0 ? checks[i]->warnings[0] : "");
 		free_validation_result(checks[i]);
 	}
 }
@@ -2470,7 +2477,8 @@ START_TEST(test_above_4gb_missing_segment)
 
 	ck_assert_int_eq(avail->error_count, 1);
 	ck_assert(has_message(avail, "000000010000000300000000"));
-	ck_assert_int_eq(cont->error_count, 1);
+	ck_assert_int_eq(cont->error_count, 0);
+	ck_assert_int_eq(cont->warning_count, 1);
 	ck_assert(has_message(cont, "missing segment 000000010000000300000000"));
 	free_validation_result(avail);
 	free_validation_result(cont);
@@ -2512,6 +2520,8 @@ START_TEST(test_above_4gb_1mb_segments)
 		ck_assert_ptr_nonnull(checks[i]);
 		ck_assert_msg(checks[i]->error_count == 0, "check %d: %s", i,
 					  checks[i]->error_count > 0 ? checks[i]->errors[0] : "");
+		ck_assert_msg(checks[i]->warning_count == 0, "check %d: %s", i,
+					  checks[i]->warning_count > 0 ? checks[i]->warnings[0] : "");
 		free_validation_result(checks[i]);
 	}
 }
@@ -2542,9 +2552,10 @@ START_TEST(test_above_4gb_restore_chain)
 	remove_dir(dir);
 	free_chain(b1);
 
-	ck_assert_int_eq(ok->error_count, 0);
-	ck_assert_int_eq(broken->error_count, 1);
-	ck_assert(has_message(broken, "missing bridge segment 000000010000000300000000"));
+	ck_assert_int_eq(ok->warning_count, 0);
+	ck_assert_int_eq(broken->error_count, 0);
+	ck_assert_int_eq(broken->warning_count, 1);
+	ck_assert(has_message(broken, "missing segment 000000010000000300000000"));
 	free_validation_result(ok);
 	free_validation_result(broken);
 }

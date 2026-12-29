@@ -95,3 +95,19 @@ def test_tar_fetch_wal_inside_base_tar(auditor, basebackup_dir):
     assert "embedded" in listing.stdout, listing.stdout
     assert "WAL not checked: it is inside base.tar" in r.stdout, r.stdout
     assert "Missing pg_wal.tar" not in r.stdout, r.stdout
+
+
+def test_incremental_gap_to_parent_is_warning(auditor, basebackup_dir, tmp_path):
+    # WAL between the parent and the incremental only serves PITR between them
+    basebackup_dir("full", "0/2000028", "0/2000100")
+    root = basebackup_dir("incr", "0/5000028", "0/5000100", incremental_from="0/2000028",
+                          start_time="2026-10-02 10:00:00 UTC")
+    archive = wal_archive(tmp_path, "0/2000000", "0/5000000")
+
+    r = auditor("check", "-B", root, "--wal-archive", archive, "--level=checksums")
+
+    assert "[WARNING] WAL between backups has gaps" in r.stdout, r.stdout
+    assert (f"20261001-100000 (stop=0/2000100) → 20261002-100000I (start=0/5000028): "
+            f"missing segment {lsn_segment('0/3000000')}") in r.stdout
+    wal = r.stdout[r.stdout.index("WAL Archive:"):r.stdout.index("Validation Summary")]
+    assert "[ERROR]" not in wal, wal

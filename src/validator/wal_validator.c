@@ -52,6 +52,25 @@ add_error(ValidationResult *result, const char *msg)
 	result->status = BACKUP_STATUS_ERROR;
 }
 
+/* Add warning message to a ValidationResult */
+static void
+add_warning(ValidationResult *result, const char *msg)
+{
+	if (result == NULL || msg == NULL)
+		return;
+
+	char **tmp = realloc(result->warnings,
+						 sizeof(char *) * (result->warning_count + 1));
+	if (tmp == NULL)
+		return;
+	result->warnings = tmp;
+
+	result->warnings[result->warning_count] = strdup(msg);
+	result->warning_count++;
+	if (result->status == BACKUP_STATUS_OK)
+		result->status = BACKUP_STATUS_WARNING;
+}
+
 /*
  * Little-endian read helpers (used for WAL page header parsing)
  */
@@ -627,7 +646,8 @@ find_wal_gaps(WALArchiveInfo *wal_info)
  * Check WAL archive for gaps in segment continuity.
  *
  * Uses find_wal_gaps() on the pre-sorted segment list and reports every
- * missing range as an error in the returned ValidationResult.
+ * missing range as a warning: point-in-time recovery is not possible across
+ * it; a segment a backup needs is an error of that backup's own WAL check.
  */
 ValidationResult*
 check_wal_continuity(WALArchiveInfo *wal_info)
@@ -661,20 +681,20 @@ check_wal_continuity(WALArchiveInfo *wal_info)
 					 g->start.timeline, g->start.log_id, g->start.seg_id,
 					 g->end.timeline,   g->end.log_id,   g->end.seg_id);
 
-		add_error(result, msg);
+		add_warning(result, msg);
 		log_warning("%s", msg);
 	}
 
 	free_wal_gaps(gaps);
 
-	if (result->error_count == 0)
+	if (result->warning_count == 0)
 		log_debug("WAL archive continuity OK (%d segment%s)",
 				  wal_info->segment_count,
 				 wal_info->segment_count == 1 ? "" : "s");
 	else
-		log_error("WAL archive has %d gap%s",
-				  result->error_count,
-				  result->error_count == 1 ? "" : "s");
+		log_warning("WAL archive has %d gap%s",
+					result->warning_count,
+					result->warning_count == 1 ? "" : "s");
 
 	return result;
 }
@@ -1036,19 +1056,22 @@ compare_backup_by_lsn(const void *a, const void *b)
 
 /*
  * Verify that WAL is continuously available between every pair of consecutive
- * backups on the same timeline.
+ * backups, for point-in-time recovery across them.
+ *
+ * Restoring a backup to its own point needs only its own WAL, checked per
+ * backup, so a missing segment here is a warning: point-in-time recovery is
+ * not possible across it, every backup is still restorable.
  *
  * For each consecutive pair (prev, next) sorted by (timeline, stop_lsn):
- *   - Bridge range: segments [lsn_to_seg(prev.stop_lsn)+1,
- *                              lsn_to_seg(next.start_lsn)-1]
+ *   - Range: segments [lsn_to_seg(prev.stop_lsn)+1,
+ *                      lsn_to_seg(next.start_lsn)-1]
  *   - Every segment in this range must exist in the archive.
  *
  * The range is intentionally exclusive of both endpoints:
  *   - prev's stop segment is already covered by check_wal_availability for prev.
  *   - next's start segment is already covered by check_wal_availability for next.
  *
- * If bridge_start >= bridge_end the backups are adjacent or overlapping and no
- * bridge check is needed.
+ * The range is empty if the backups are adjacent or overlap.
  *
  * The own range of every backup except the first and the last is checked too,
  * so WAL is checked without holes from the first backup's stop to the last
@@ -1080,7 +1103,7 @@ check_wal_restore_chain_filtered(BackupInfo *backups, WALArchiveInfo *wal_info,
 	ValidationResult   *result;
 	BackupInfo        **arr;
 	int					n, i;
-	int					chain_errors = 0;
+	int					gaps = 0;
 	char				msg[512];
 	char				lsn_a[32], lsn_b[32];
 	uint32_t			seg_size;
@@ -1116,7 +1139,7 @@ check_wal_restore_chain_filtered(BackupInfo *backups, WALArchiveInfo *wal_info,
 				if (chain_eligible(b) && (include == NULL || include(b, ctx)))
 					info->first = info->last = b;
 		}
-		log_debug("WAL restore chain: fewer than 2 eligible backups — skipping");
+		log_debug("WAL between backups: fewer than 2 eligible backups — skipping");
 		return result;
 	}
 
@@ -1167,13 +1190,14 @@ check_wal_restore_chain_filtered(BackupInfo *backups, WALArchiveInfo *wal_info,
 										  &switch_lsn))
 			{
 				snprintf(msg, sizeof(msg),
-						 "WAL cross-timeline chain: cannot determine switch "
-						 "point tli=%u → tli=%u: %08X.history missing or "
-						 "entry for tli=%u not found",
-						 prev->timeline, next->timeline,
+						 "%s (tli=%u) → %s (tli=%u): cannot determine the "
+						 "switch point, %08X.history missing or entry for "
+						 "tli=%u not found",
+						 prev->backup_id, prev->timeline,
+						 next->backup_id, next->timeline,
 						 next->timeline, prev->timeline);
-				add_error(result, msg);
-				chain_errors++;
+				add_warning(result, msg);
+				gaps++;
 				continue;
 			}
 
@@ -1193,14 +1217,13 @@ check_wal_restore_chain_filtered(BackupInfo *backups, WALArchiveInfo *wal_info,
 					format_wal_filename(&cur, seg_fname, sizeof(seg_fname));
 					format_lsn(prev->stop_lsn, lsn_a, sizeof(lsn_a));
 					snprintf(msg, sizeof(msg),
-							 "WAL cross-timeline chain broken: backup %s "
-							 "(tli=%u, stop=%s) → %s (tli=%u): "
+							 "%s (tli=%u, stop=%s) → %s (tli=%u): "
 							 "missing pre-switch segment %s (switch at %s)",
 							 prev->backup_id, prev->timeline, lsn_a,
 							 next->backup_id, next->timeline,
 							 seg_fname, lsn_sw);
-					add_error(result, msg);
-					chain_errors++;
+					add_warning(result, msg);
+					gaps++;
 				}
 			}
 
@@ -1217,13 +1240,12 @@ check_wal_restore_chain_filtered(BackupInfo *backups, WALArchiveInfo *wal_info,
 					format_wal_filename(&cur, seg_fname, sizeof(seg_fname));
 					format_lsn(next->start_lsn, lsn_b, sizeof(lsn_b));
 					snprintf(msg, sizeof(msg),
-							 "WAL cross-timeline chain broken: backup %s "
-							 "(tli=%u, start=%s): missing post-switch segment "
-							 "%s on tli=%u (switch at %s)",
+							 "%s (tli=%u, start=%s): missing post-switch "
+							 "segment %s (switch at %s)",
 							 next->backup_id, next->timeline, lsn_b,
-							 seg_fname, next->timeline, lsn_sw);
-					add_error(result, msg);
-					chain_errors++;
+							 seg_fname, lsn_sw);
+					add_warning(result, msg);
+					gaps++;
 				}
 			}
 
@@ -1231,9 +1253,8 @@ check_wal_restore_chain_filtered(BackupInfo *backups, WALArchiveInfo *wal_info,
 		}
 
 		/*
-		 * Bridge: from one segment after prev's stop segment to one segment
-		 * before next's start segment; empty if the backups are adjacent or
-		 * overlap.
+		 * From one segment after prev's stop segment to one segment before
+		 * next's start segment; empty if the backups are adjacent or overlap.
 		 */
 		for (XLogSegNo segno = lsn_to_segno(prev->stop_lsn, seg_size) + 1;
 			 segno < lsn_to_segno(next->start_lsn, seg_size); segno++)
@@ -1248,13 +1269,12 @@ check_wal_restore_chain_filtered(BackupInfo *backups, WALArchiveInfo *wal_info,
 				format_lsn(next->start_lsn, lsn_b, sizeof(lsn_b));
 
 				snprintf(msg, sizeof(msg),
-						 "WAL chain broken: backup %s (stop=%s) → %s (start=%s): "
-						 "missing bridge segment %s",
+						 "%s (stop=%s) → %s (start=%s): missing segment %s",
 						 prev->backup_id, lsn_a,
 						 next->backup_id, lsn_b,
 						 seg_filename);
-				add_error(result, msg);
-				chain_errors++;
+				add_warning(result, msg);
+				gaps++;
 			}
 		}
 	}
@@ -1282,23 +1302,23 @@ check_wal_restore_chain_filtered(BackupInfo *backups, WALArchiveInfo *wal_info,
 				format_lsn(mid->stop_lsn,  lsn_b, sizeof(lsn_b));
 
 				snprintf(msg, sizeof(msg),
-						 "WAL chain broken: backup %s (start=%s, stop=%s): "
-						 "missing segment %s in the archive",
+						 "%s (start=%s, stop=%s): missing segment %s in the archive",
 						 mid->backup_id, lsn_a, lsn_b, seg_filename);
-				add_error(result, msg);
-				chain_errors++;
+				add_warning(result, msg);
+				gaps++;
 			}
 		}
 	}
 
 	free(arr);
 
-	if (chain_errors == 0)
-		log_debug("WAL restore chain: all inter-backup bridges complete "
-				  "(%d backup%s checked)", n, n == 1 ? "" : "s");
+	if (gaps == 0)
+		log_debug("WAL between backups: no gaps (%d backup%s checked)",
+				  n, n == 1 ? "" : "s");
 	else
-		log_error("WAL restore chain: %d missing segment%s break the recovery chain",
-				  chain_errors, chain_errors == 1 ? "" : "s");
+		log_warning("WAL between backups: %d missing segment%s, point-in-time "
+					"recovery is not possible across them",
+					gaps, gaps == 1 ? "" : "s");
 
 	return result;
 }

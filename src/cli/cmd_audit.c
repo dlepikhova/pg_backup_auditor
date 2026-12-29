@@ -796,12 +796,14 @@ print_wal_group(const WalArchiveGroup *group, BackupInfo *backups)
 		check_wal_restore_chain_filtered(backups, wal_info, in_group, group, &chain);
 	if (chain_result != NULL)
 	{
-		if (chain_result->error_count > 0)
+		/* Gaps break point-in-time recovery across them, not a restore */
+		if (chain_result->warning_count > 0)
 		{
-			printf("    Coverage:   %s[INCOMPLETE]%s WAL gaps detected:\n",
-				   use_color ? COLOR_RED : "", use_color ? COLOR_RESET : "");
-			for (int i = 0; i < chain_result->error_count; i++)
-				printf("                %s\n", chain_result->errors[i]);
+			printf("    Coverage:   %s[GAPS]%s point-in-time recovery is not possible "
+				   "across these gaps:\n",
+				   use_color ? COLOR_YELLOW : "", use_color ? COLOR_RESET : "");
+			for (int i = 0; i < chain_result->warning_count; i++)
+				printf("                %s\n", chain_result->warnings[i]);
 			wal_ok = false;
 		}
 		else if (chain.backup_count < 2)

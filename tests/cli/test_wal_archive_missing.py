@@ -53,7 +53,7 @@ def test_check_archive_not_found(auditor, probackup_catalog):
     assert r.returncode == 2, r.stdout
     assert f"[ERROR] WAL archive not found: {expected}" in r.stdout, r.stdout
     assert r.stdout.count("backup cannot be restored, WAL up to its stop LSN") == 2, r.stdout
-    assert "WAL restore chain: no WAL archive" in r.stdout, r.stdout
+    assert "WAL between backups: no WAL archive" in r.stdout, r.stdout
 
 
 def test_audit_archive_not_found(auditor, probackup_catalog):
