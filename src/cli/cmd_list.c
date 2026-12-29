@@ -483,24 +483,12 @@ print_backup_table_row_tree(const BackupInfo *backup,
 	format_local_time(backup->end_time, end_time, sizeof(end_time));
 
 	if (backup->data_bytes > 0)
-	{
-		double size_mb = backup->data_bytes / (1024.0 * 1024.0);
-		if (size_mb > 1024)
-			snprintf(size_str, sizeof(size_str), "%.2f GB", size_mb / 1024.0);
-		else
-			snprintf(size_str, sizeof(size_str), "%.2f MB", size_mb);
-	}
+		format_bytes(backup->data_bytes, size_str, sizeof(size_str));
 	else
 		snprintf(size_str, sizeof(size_str), "N/A");
 
 	if (backup->wal_bytes > 0)
-	{
-		double wal_mb = backup->wal_bytes / (1024.0 * 1024.0);
-		if (wal_mb > 1024)
-			snprintf(wal_size_str, sizeof(wal_size_str), "%.2f GB", wal_mb / 1024.0);
-		else
-			snprintf(wal_size_str, sizeof(wal_size_str), "%.2f MB", wal_mb);
-	}
+		format_bytes(backup->wal_bytes, wal_size_str, sizeof(wal_size_str));
 	else
 		snprintf(wal_size_str, sizeof(wal_size_str), "-");
 

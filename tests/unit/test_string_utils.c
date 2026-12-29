@@ -135,6 +135,20 @@ START_TEST(test_format_duration_units)
 }
 END_TEST
 
+/* format_bytes(): one decimal in the largest unit that fits */
+START_TEST(test_format_bytes_units)
+{
+	char buf[32];
+
+	format_bytes(512, buf, sizeof(buf));
+	ck_assert_str_eq(buf, "512 B");
+	format_bytes(487358300, buf, sizeof(buf));
+	ck_assert_str_eq(buf, "464.8 MB");
+	format_bytes((uint64_t)3 << 30, buf, sizeof(buf));
+	ck_assert_str_eq(buf, "3.0 GB");
+}
+END_TEST
+
 /* Create test suite for string utilities */
 Suite *
 string_utils_suite(void)
@@ -162,6 +176,7 @@ string_utils_suite(void)
 	tcase_add_test(tc_copy, test_str_copy_exact_fit);
 	tcase_add_test(tc_copy, test_str_copy_empty);
 	tcase_add_test(tc_copy, test_format_duration_units);
+	tcase_add_test(tc_copy, test_format_bytes_units);
 	suite_add_tcase(s, tc_copy);
 
 	return s;

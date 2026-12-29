@@ -111,3 +111,19 @@ format_duration(int64_t seconds, char *buf, size_t size)
 				 (long long)(seconds / 86400), (long long)(seconds % 86400 / 3600),
 				 (long long)(seconds % 3600 / 60));
 }
+
+/* Byte count with one decimal in the largest unit that fits: "464.8 MB" */
+void
+format_bytes(uint64_t bytes, char *buf, size_t size)
+{
+	if (bytes >= (uint64_t)1024 * 1024 * 1024 * 1024)
+		snprintf(buf, size, "%.1f TB", bytes / (1024.0 * 1024.0 * 1024.0 * 1024.0));
+	else if (bytes >= (uint64_t)1024 * 1024 * 1024)
+		snprintf(buf, size, "%.1f GB", bytes / (1024.0 * 1024.0 * 1024.0));
+	else if (bytes >= (uint64_t)1024 * 1024)
+		snprintf(buf, size, "%.1f MB", bytes / (1024.0 * 1024.0));
+	else if (bytes >= 1024)
+		snprintf(buf, size, "%.1f KB", bytes / 1024.0);
+	else
+		snprintf(buf, size, "%llu B", (unsigned long long)bytes);
+}
