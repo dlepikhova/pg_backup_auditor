@@ -427,13 +427,23 @@ get_status_color(BackupStatus status)
 	return use_color ? backup_status_color(status) : "";
 }
 
+#define ID_COLUMN_MIN_WIDTH 20
+
 static void
-print_table_header(void)
+print_table_header(int id_width)
 {
-	printf("%-20s %-16s %-12s %-8s %-16s %-4s %-8s %-26s %-26s %-10s %-10s\n",
+	char id_dashes[256];
+	int  n = id_width < (int)sizeof(id_dashes) ? id_width : (int)sizeof(id_dashes) - 1;
+
+	memset(id_dashes, '-', n);
+	id_dashes[n] = '\0';
+
+	printf("%-*s %-16s %-12s %-8s %-16s %-4s %-8s %-26s %-26s %-10s %-10s\n",
+		   id_width,
 		   "BACKUP ID", "NODE", "TYPE", "WAL", "TOOL", "PG", "STATUS", "START TIME", "END TIME", "SIZE", "WAL SIZE");
-	printf("%-20s %-16s %-12s %-8s %-16s %-4s %-8s %-26s %-26s %-10s %-10s\n",
-		   "--------------------", "----------------", "------------", "--------", "----------------", "----", "--------",
+	printf("%-*s %-16s %-12s %-8s %-16s %-4s %-8s %-26s %-26s %-10s %-10s\n",
+		   id_width,
+		   id_dashes, "----------------", "------------", "--------", "----------------", "----", "--------",
 		   "--------------------------", "--------------------------", "----------", "----------");
 }
 
@@ -470,7 +480,7 @@ print_table_header(void)
  */
 static void
 print_backup_table_row_tree(const BackupInfo *backup,
-							const char *prefix, int extra_bytes)
+							const char *prefix, int extra_bytes, int id_width)
 {
 	char start_time[32];
 	char end_time[32];
@@ -500,7 +510,7 @@ print_backup_table_row_tree(const BackupInfo *backup,
 	snprintf(id_field, sizeof(id_field), "%s%s", prefix, backup->backup_id);
 
 	printf("%-*s %-16s %-12s %-8s %-16s %-4s %s%-8s%s %-26s %-26s %-10s %-10s\n",
-		   20 + extra_bytes,
+		   id_width + extra_bytes,
 		   id_field,
 		   backup->node_name[0] ? backup->node_name : "localhost",
 		   backup_type_to_string(backup->type),
@@ -551,7 +561,7 @@ static void
 print_chain_recursive(BackupInfo **arr, int count, bool *visited,
 					  BackupInfo *backup,
 					  const char *indent, int indent_extra,
-					  bool is_root, bool is_last,
+					  bool is_root, bool is_last, int id_width,
 					  const ListOptions *opts, OutputStats *stats)
 {
 	/* Mark visited */
@@ -583,7 +593,7 @@ print_chain_recursive(BackupInfo **arr, int count, bool *visited,
 		display_extra = indent_extra + 4;
 	}
 
-	print_backup_table_row_tree(backup, display_prefix, display_extra);
+	print_backup_table_row_tree(backup, display_prefix, display_extra, id_width);
 
 	/* Collect children */
 	BackupInfo *children[256];
@@ -626,9 +636,50 @@ print_chain_recursive(BackupInfo **arr, int count, bool *visited,
 
 		print_chain_recursive(arr, count, visited, children[i],
 							  child_indent, child_indent_extra,
-							  false, (i == nchildren - 1),
+							  false, (i == nchildren - 1), id_width,
 							  opts, stats);
 	}
+}
+
+/*
+ * Width of the BACKUP ID column for one directory group: the longest
+ * backup_id plus 3 columns of tree prefix per level, at least
+ * ID_COLUMN_MIN_WIDTH.
+ */
+static int
+id_column_width(const BackupInfo *backups)
+{
+	int width = ID_COLUMN_MIN_WIDTH;
+	int count = 0;
+
+	for (const BackupInfo *b = backups; b != NULL; b = b->next)
+		count++;
+
+	for (const BackupInfo *b = backups; b != NULL; b = b->next)
+	{
+		/* Depth in the tree: parents present in this group, cycle-safe */
+		int depth = 0;
+		const BackupInfo *cur = b;
+		while (cur->parent_backup_id[0] != '\0' && depth < count)
+		{
+			const BackupInfo *parent = NULL;
+			for (const BackupInfo *p = backups; p != NULL; p = p->next)
+				if (strcmp(p->backup_id, cur->parent_backup_id) == 0)
+				{
+					parent = p;
+					break;
+				}
+			if (parent == NULL)
+				break;
+			depth++;
+			cur = parent;
+		}
+
+		int w = (int)strlen(b->backup_id) + 3 * depth;
+		if (w > width)
+			width = w;
+	}
+	return width;
 }
 
 /*
@@ -653,7 +704,8 @@ output_directory_group(const char *directory_path, BackupInfo *backups,
 	printf("\nDirectory: %s\n", display_path);
 	if (backups != NULL && backups->instance_name[0] != '\0')
 		printf("Instance: %s\n", backups->instance_name);
-	print_table_header();
+	int id_width = id_column_width(backups);
+	print_table_header(id_width);
 
 	/* Convert linked list to array for random-access traversal */
 	int count = 0;
@@ -686,7 +738,7 @@ output_directory_group(const char *directory_path, BackupInfo *backups,
 		if (opts->limit > 0 && stats.count >= opts->limit)
 			break;
 		print_chain_recursive(arr, count, visited, arr[j],
-							  "", 0, true, true, opts, &stats);
+							  "", 0, true, true, id_width, opts, &stats);
 	}
 
 	/* Print any unvisited backups (incrementals whose FULL is missing/elsewhere),
@@ -713,7 +765,7 @@ output_directory_group(const char *directory_path, BackupInfo *backups,
 			if (opts->limit > 0 && stats.count >= opts->limit)
 				break;
 			print_chain_recursive(arr, count, visited, orphans[j],
-								  "", 0, true, true, opts, &stats);
+								  "", 0, true, true, id_width, opts, &stats);
 		}
 	}
 
