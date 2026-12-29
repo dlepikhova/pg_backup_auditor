@@ -121,18 +121,6 @@ validate_options(const AuditOptions *opts)
  * Formatting helpers
  * ------------------------------------------------------------------ */
 
-static void
-format_bytes(uint64_t bytes, char *buf, size_t size)
-{
-	if (bytes >= (uint64_t)1024 * 1024 * 1024)
-		snprintf(buf, size, "%.1f GB", bytes / (1024.0 * 1024.0 * 1024.0));
-	else if (bytes >= (uint64_t)1024 * 1024)
-		snprintf(buf, size, "%.1f MB", bytes / (1024.0 * 1024.0));
-	else if (bytes >= 1024)
-		snprintf(buf, size, "%.1f KB", bytes / 1024.0);
-	else
-		snprintf(buf, size, "%llu B", (unsigned long long)bytes);
-}
 
 
 /* ------------------------------------------------------------------ *
@@ -865,19 +853,24 @@ print_storage_section(const char *backup_dir, BackupInfo *backups)
 	printf("%sSTORAGE%s\n", col, rst);
 
 	/* Sum backup sizes from metadata */
-	uint64_t total_backup_bytes = 0;
-	int      running_count      = 0;
+	uint64_t data_bytes    = 0;
+	uint64_t wal_bytes     = 0;
+	int      running_count = 0;
 
 	for (BackupInfo *b = backups; b != NULL; b = b->next)
 	{
-		total_backup_bytes += b->data_bytes + b->wal_bytes;
+		data_bytes += b->data_bytes;
+		wal_bytes  += b->wal_bytes;
 		if (b->status == BACKUP_STATUS_RUNNING)
 			running_count++;
 	}
 
-	char size_str[32];
-	format_bytes(total_backup_bytes, size_str, sizeof(size_str));
-	printf("  Total backup size:   %s\n", size_str);
+	/* Data and WAL apart, as list shows them in SIZE and WAL SIZE */
+	char size_str[32], data_str[32], wal_str[32];
+	format_bytes(data_bytes + wal_bytes, size_str, sizeof(size_str));
+	format_bytes(data_bytes, data_str, sizeof(data_str));
+	format_bytes(wal_bytes, wal_str, sizeof(wal_str));
+	printf("  Total backup size:   %s (data %s, WAL %s)\n", size_str, data_str, wal_str);
 
 	/* Disk usage via statvfs */
 	struct statvfs vfs;

@@ -38,10 +38,10 @@
 /*
  * Per-row format for the per-(tool, type) statistics table.
  * Used for both header and data so columns line up by construction.
- * Widths: Type=12 (L), Count=5 (R), Interval=9 (L), Total=10 (R),
+ * Widths: Type=12 (L), Count=5 (R), Interval=9 (L), Total=17 (R),
  *         Avg=9 (R), Duration=13 (R), OK%=4 (R); separator: 2 spaces.
  */
-#define STAT_ROW_FMT "  %-12s  %5s  %-9s  %10s  %9s  %13s  %4s\n"
+#define STAT_ROW_FMT "  %-12s  %5s  %-9s  %17s  %9s  %13s  %4s\n"
 
 typedef struct {
 	char *backup_dir;
@@ -135,18 +135,6 @@ validate_options(const StatOptions *opts)
 	return EXIT_SUCCESS;
 }
 
-static void
-format_bytes(uint64_t bytes, char *buf, size_t size)
-{
-	if (bytes >= (uint64_t)1024 * 1024 * 1024)
-		snprintf(buf, size, "%.1f GB", bytes / (1024.0 * 1024.0 * 1024.0));
-	else if (bytes >= (uint64_t)1024 * 1024)
-		snprintf(buf, size, "%.1f MB", bytes / (1024.0 * 1024.0));
-	else if (bytes >= 1024)
-		snprintf(buf, size, "%.1f KB", bytes / 1024.0);
-	else
-		snprintf(buf, size, "%llu B", (unsigned long long)bytes);
-}
 
 
 /*
@@ -614,8 +602,8 @@ cmd_stat_main(int argc, char **argv)
 
 			printf(STAT_ROW_FMT,
 				   "Type", "Count", "Interval",
-				   "Total Size", "Avg Size", "Avg Duration", "OK%");
-			printf("  ──────────────────────────────────────────────────────────────────────────\n");
+				   "Size (data + WAL)", "Avg Size", "Avg Duration", "OK%");
+			printf("  ─────────────────────────────────────────────────────────────────────────────────\n");
 			current_tool = g->tool;
 			str_copy(current_instance, g->instance_name, sizeof(current_instance));
 		}
@@ -663,6 +651,7 @@ cmd_stat_main(int argc, char **argv)
 		uint64_t status_bytes[BACKUP_STATUS_COUNT] = {0};
 		int      total_count = 0;
 		uint64_t total_bytes = 0;
+		uint64_t total_wal   = 0;
 
 		for (BackupInfo *b = backups; b != NULL; b = b->next)
 		{
@@ -671,6 +660,7 @@ cmd_stat_main(int argc, char **argv)
 			status_bytes[b->status] += size;
 			total_count++;
 			total_bytes += size;
+			total_wal   += b->wal_bytes;
 		}
 
 		printf("  Status          Count   Size\n");
@@ -701,9 +691,12 @@ cmd_stat_main(int argc, char **argv)
 		}
 
 		printf("  ─────────────────────────────────\n");
-		char total_str[32];
+		char total_str[32], data_str[32], wal_str[32];
 		format_bytes(total_bytes, total_str, sizeof(total_str));
-		printf("  %-16s%5d   %s\n", "TOTAL", total_count, total_str);
+		format_bytes(total_bytes - total_wal, data_str, sizeof(data_str));
+		format_bytes(total_wal, wal_str, sizeof(wal_str));
+		printf("  %-16s%5d   %s (data %s, WAL %s)\n", "TOTAL", total_count,
+			   total_str, data_str, wal_str);
 
 		/* WAL Archive Volume by tool and instance (from backups or archives) */
 		printf("\n  WAL Archive Volume:\n");

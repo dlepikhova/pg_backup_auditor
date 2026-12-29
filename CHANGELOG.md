@@ -38,6 +38,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - A missing WAL segment between backups, or a gap in the WAL archive, is now a warning, not an error: every backup is still restorable, only point-in-time recovery across the gap is not possible. Previously `check` failed on the WAL between a FULL backup and its incremental, which their restore does not need. `check` reports `WAL between backups` (formerly `WAL restore chain`) and `WAL archive has gaps` as WARNING, `audit` reports Coverage as GAPS with verdict WARNING.
 - `audit` reports anomalies (unusual size or duration) as NOTICE and no longer turns the verdict into WARNING because of them: a healthy catalog got WARNING and exit code 2 when one backup was twice as fast as the others. The verdict is followed by the number of notices.
 - Durations are shown in the largest units that fit, with seconds below an hour (`12s`, `1m 5s`, `2h 10m`). `audit` rounded them to minutes, so short backups were reported as `took 0m (2.2x faster than avg 0m)`.
+- Backup sizes read the same in every command. `audit` and `stat` add the WAL stored in backups to their totals and now show it apart (`12.0 MB (data 10.0 MB, WAL 2.0 MB)`), as `list` does in its SIZE and WAL SIZE columns; the `stat` column is called `Size (data + WAL)`. `list` printed sizes with two decimals and only in MB or GB; all commands now use one decimal in the largest unit that fits.
 
 ### Removed
 
