@@ -88,3 +88,26 @@ str_copy(char *dest, const char *src, size_t destsize)
 	memmove(dest, src, len);
 	dest[len] = '\0';
 }
+
+/*
+ * Duration in the largest units that fit: "12s", "1m 5s", "2h 10m", "3d 4h 12m".
+ * Negative is shown as "N/A".
+ */
+void
+format_duration(int64_t seconds, char *buf, size_t size)
+{
+	if (seconds < 0)
+		snprintf(buf, size, "N/A");
+	else if (seconds < 60)
+		snprintf(buf, size, "%llds", (long long)seconds);
+	else if (seconds < 3600)
+		snprintf(buf, size, "%lldm %llds",
+				 (long long)(seconds / 60), (long long)(seconds % 60));
+	else if (seconds < 86400)
+		snprintf(buf, size, "%lldh %lldm",
+				 (long long)(seconds / 3600), (long long)(seconds % 3600 / 60));
+	else
+		snprintf(buf, size, "%lldd %lldh %lldm",
+				 (long long)(seconds / 86400), (long long)(seconds % 86400 / 3600),
+				 (long long)(seconds % 3600 / 60));
+}
