@@ -26,3 +26,17 @@ def test_interrupted_merge_skipped_with_hint(auditor, probackup_catalog):
 
     assert "[SKIPPED] Status: MERGED" in r.stdout
     assert "rerun pg_probackup merge" in r.stdout
+
+
+def test_child_of_corrupt_backup_is_a_chain_warning(auditor, probackup_catalog):
+    # The DELTA itself is intact; only the chain is broken at the CORRUPT FULL
+    catalog = probackup_catalog(("F001", "FULL", "CORRUPT"),
+                                {"id": "D001", "mode": "DELTA", "status": "OK",
+                                 "parent-backup-id": "F001"})
+
+    r = auditor("check", "-B", catalog)
+
+    # (fixture backups have no data files, so structure errors are expected)
+    assert ("[WARNING] Chain broken: parent backup F001 has status CORRUPT, "
+            "this backup cannot be restored from this catalog") in r.stdout, r.stdout
+    assert "[ERROR] Parent backup F001" not in r.stdout
