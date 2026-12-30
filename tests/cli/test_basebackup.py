@@ -111,3 +111,19 @@ def test_incremental_gap_to_parent_is_warning(auditor, basebackup_dir, tmp_path)
             f"missing segment {lsn_segment('0/3000000')}") in r.stdout
     wal = r.stdout[r.stdout.index("WAL Archive:"):r.stdout.index("Validation Summary")]
     assert "[ERROR]" not in wal, wal
+
+
+def test_empty_pg_wal_is_not_an_archive(auditor, basebackup_dir):
+    # -X none leaves an empty pg_wal/; it is not a WAL archive
+    root = basebackup_dir("full", "0/2000028", "0/2000100")
+    (root / "full" / "pg_wal").mkdir()
+
+    r = auditor("check", "-B", root, "--level=checksums")
+
+    assert "Missing WAL segment" not in r.stdout + r.stderr, r.stdout
+    assert "WAL not checked: no WAL archive found" in r.stdout, r.stdout
+
+    r = auditor("audit", "-B", root)
+
+    assert "cannot be restored" not in r.stdout, r.stdout
+    assert "Verdict: CRITICAL" not in r.stdout
