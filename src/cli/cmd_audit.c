@@ -494,15 +494,71 @@ assess_chain_archive(const BackupChain *chain, const WalArchiveGroup *group)
 	return status;
 }
 
+/*
+ * Archive-mode backups of a chain whose own WAL (start to stop LSN) is not
+ * complete in the archive cannot be restored either: a FULL root breaks the
+ * chain, an incremental degrades it.  The first missing segment and the
+ * number of missing segments of each such backup go to missing[] (indexed
+ * like chain->members) for printing.  The WAL inside stream backups is not
+ * read here.
+ */
+typedef struct
+{
+	int  count;
+	char first[32];
+} OwnWalMissing;
+
+static ChainStatus
+assess_chain_own_wal(const BackupChain *chain, const WalArchiveGroup *group,
+					 OwnWalMissing *missing)
+{
+	ChainStatus status = CHAIN_STATUS_OK;
+
+	if (group == NULL || group->wal_info == NULL || group->not_scanned)
+		return CHAIN_STATUS_OK;
+	for (int i = 0; i < chain->count; i++)
+	{
+		BackupInfo *b = chain->members[i];
+
+		if (b->wal_stream || !backup_status_is_usable(b->status) ||
+			b->start_lsn == 0 || b->stop_lsn == 0)
+			continue;
+
+		ValidationResult *r = check_wal_availability(b, group->wal_info);
+		if (r == NULL)
+			continue;
+		if (r->error_count > 0)
+		{
+			const char *name = strrchr(r->errors[0], ' ');
+
+			missing[i].count = r->error_count;
+			snprintf(missing[i].first, sizeof(missing[i].first), "%s",
+					 name != NULL ? name + 1 : r->errors[0]);
+			if (b == chain->root)
+				status = CHAIN_STATUS_BROKEN;
+			else if (status == CHAIN_STATUS_OK)
+				status = CHAIN_STATUS_DEGRADED;
+		}
+		free_validation_result(r);
+	}
+	return status;
+}
+
 static ChainStatus
 print_chain_audit(const BackupChain *chain, int chain_num, const WalArchiveGroup *group)
 {
 	const WALArchiveInfo *wal_info = group != NULL ? group->wal_info : NULL;
 	ChainStatus status = assess_chain_status(chain);
 	ChainStatus archive_status = assess_chain_archive(chain, group);
+	OwnWalMissing *own_missing = calloc(chain->count > 0 ? chain->count : 1,
+										sizeof(OwnWalMissing));
+	ChainStatus own_wal_status = own_missing != NULL
+		? assess_chain_own_wal(chain, group, own_missing) : CHAIN_STATUS_OK;
 
 	if (archive_status > status)
 		status = archive_status;
+	if (own_wal_status > status)
+		status = own_wal_status;
 
 	/* Chain header */
 	{
@@ -535,6 +591,17 @@ print_chain_audit(const BackupChain *chain, int chain_num, const WalArchiveGroup
 			printf("                           %s, archive-mode backups cannot be restored\n",
 				   problem);
 		}
+		for (int i = 0; own_missing != NULL && i < chain->count; i++)
+		{
+			if (own_missing[i].count == 0)
+				continue;
+			printf("                           %s: missing WAL segment %s",
+				   chain->members[i]->backup_id, own_missing[i].first);
+			if (own_missing[i].count > 1)
+				printf(" and %d more", own_missing[i].count - 1);
+			printf(", cannot be restored\n");
+		}
+		free(own_missing);
 	}
 
 	/* WAL mode: use per-backup wal_mode; "mixed" if not all the same */
