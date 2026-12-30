@@ -361,6 +361,13 @@ validate_single_backup(BackupInfo *backup, WALArchiveInfo *wal_info,
 							  "accessible WAL (database/pg_wal/ missing or "
 							  "empty, and no --wal-archive provided)");
 			}
+			else if (backup->tool == BACKUP_TOOL_PG_BASEBACKUP)
+			{
+				/* -X none: the WAL is only in an external archive */
+				add_warning(result,
+							"WAL not checked: no WAL archive found "
+							"(give --wal-archive to check against an archive)");
+			}
 		}
 	}
 

@@ -738,9 +738,10 @@ pg_basebackup_read_metadata(const char *backup_path, BackupInfo *info)
 /*
  * Get WAL archive path for pg_basebackup backup
  *
- * pg_basebackup can store WAL in two ways:
- * 1. Included in backup (--wal-method=fetch or stream): pg_wal/ inside backup_path
- * 2. External WAL archive: checks standard relative paths (../archive, ../wal_archive, etc.)
+ * Only an external WAL archive is looked for, at standard relative paths
+ * (../archive, ../wal_archive, etc.).  pg_wal/ inside the backup is not an
+ * archive: with -X none it exists but is empty, and WAL kept there by
+ * -X stream or fetch is read through get_embedded_wal.
  *
  * If found, returns the path (must be freed by caller).
  * If not found, logs advice to use --wal-archive and returns NULL.
@@ -756,15 +757,6 @@ pg_basebackup_get_wal_archive_path(const char *backup_path, const char *instance
 
 	if (backup_path == NULL)
 		return NULL;
-
-	/* Check for pg_wal directory inside backup (embedded WAL) */
-	path_join(candidate_path, sizeof(candidate_path), backup_path, "pg_wal");
-	if (is_directory(candidate_path))
-	{
-		wal_path = strdup(candidate_path);
-		log_debug("pg_basebackup embedded WAL path: %s", wal_path);
-		return wal_path;
-	}
 
 	/* Check standard external archive relative paths */
 	const char *candidates[] = {
