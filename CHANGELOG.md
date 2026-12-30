@@ -30,6 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - `check --backup-id` checked the WAL archives of all instances in the directory, so a gap or a missing archive of another instance was reported for the selected backup and changed the exit code. Only the archive of the selected backup is checked now. When the same ID exists in several instances, each of these backups is checked; before, only the first one was.
 - `audit` did not check that the WAL archive holds the WAL of each archive-mode backup itself, from its start to its stop LSN, and reported such a chain as restorable while `check` reported the missing segments. A FULL backup without its own WAL now makes the chain BROKEN, an incremental one DEGRADED, with the first missing segment shown under the chain status.
 - pg_basebackup backups taken with `-X none` keep an empty `pg_wal/`, and without `--wal-archive` it was taken as their WAL archive: `check` reported every segment the backup needs as missing and `audit` marked the chain BROKEN. Only an external archive is used now; without one, `check` reports `WAL not checked: no WAL archive found`.
+- `audit` reported a pgBackRest chain as restorable when the directory of a backup was gone but `backup.info` still listed it. Such a FULL backup now makes the chain BROKEN, an incremental one DEGRADED, with `backup directory not found` under the chain status.
 
 ### Changed
 

@@ -544,6 +544,31 @@ assess_chain_own_wal(const BackupChain *chain, const WalArchiveGroup *group,
 	return status;
 }
 
+/*
+ * Backups listed in tool metadata whose directory is gone (pgBackRest keeps
+ * them in backup.info) cannot be restored: a FULL root breaks the chain, an
+ * incremental degrades it.  gone[] is indexed like chain->members.
+ */
+static ChainStatus
+assess_chain_presence(const BackupChain *chain, bool *gone)
+{
+	ChainStatus status = CHAIN_STATUS_OK;
+
+	for (int i = 0; i < chain->count; i++)
+	{
+		const BackupInfo *b = chain->members[i];
+
+		if (!backup_status_is_usable(b->status) || is_directory(b->backup_path))
+			continue;
+		gone[i] = true;
+		if (b == chain->root)
+			status = CHAIN_STATUS_BROKEN;
+		else if (status == CHAIN_STATUS_OK)
+			status = CHAIN_STATUS_DEGRADED;
+	}
+	return status;
+}
+
 static ChainStatus
 print_chain_audit(const BackupChain *chain, int chain_num, const WalArchiveGroup *group)
 {
@@ -555,8 +580,14 @@ print_chain_audit(const BackupChain *chain, int chain_num, const WalArchiveGroup
 	ChainStatus own_wal_status = own_missing != NULL
 		? assess_chain_own_wal(chain, group, own_missing) : CHAIN_STATUS_OK;
 
+	bool *gone = calloc(chain->count > 0 ? chain->count : 1, sizeof(bool));
+	ChainStatus presence_status = gone != NULL
+		? assess_chain_presence(chain, gone) : CHAIN_STATUS_OK;
+
 	if (archive_status > status)
 		status = archive_status;
+	if (presence_status > status)
+		status = presence_status;
 	if (own_wal_status > status)
 		status = own_wal_status;
 
@@ -591,6 +622,13 @@ print_chain_audit(const BackupChain *chain, int chain_num, const WalArchiveGroup
 			printf("                           %s, archive-mode backups cannot be restored\n",
 				   problem);
 		}
+		for (int i = 0; gone != NULL && i < chain->count; i++)
+		{
+			if (gone[i])
+				printf("                           %s: backup directory not found, cannot be restored\n",
+					   chain->members[i]->backup_id);
+		}
+		free(gone);
 		for (int i = 0; own_missing != NULL && i < chain->count; i++)
 		{
 			if (own_missing[i].count == 0)
