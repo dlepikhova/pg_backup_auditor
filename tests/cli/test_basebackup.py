@@ -127,3 +127,13 @@ def test_empty_pg_wal_is_not_an_archive(auditor, basebackup_dir):
 
     assert "cannot be restored" not in r.stdout, r.stdout
     assert "Verdict: CRITICAL" not in r.stdout
+
+
+def test_no_manifest_checksums_not_checked(auditor, basebackup_dir):
+    root = basebackup_dir("full", "0/2000028", "0/2000100")
+    (root / "full" / "backup_manifest").unlink()
+
+    r = auditor("check", "-B", root, "--level=checksums", "--skip-wal")
+
+    assert "File checksums not checked: no backup_manifest" in r.stdout, r.stdout
+    assert "Backup validation: passed" not in r.stdout

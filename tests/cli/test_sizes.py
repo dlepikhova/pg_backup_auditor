@@ -8,6 +8,7 @@ def test_size_same_in_all_commands(auditor, probackup_catalog):
     r = auditor("list", "-B", catalog)
     row = next(line for line in r.stdout.splitlines() if line.startswith("TST001"))
     assert "10.0 MB" in row and "2.0 MB" in row, r.stdout
+    assert "Total size: 10.0 MB" in r.stdout, r.stdout
 
     r = auditor("audit", "-B", catalog)
     assert "Total backup size:   12.0 MB (data 10.0 MB, WAL 2.0 MB)" in r.stdout, r.stdout

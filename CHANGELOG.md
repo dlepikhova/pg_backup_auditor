@@ -31,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - `audit` did not check that the WAL archive holds the WAL of each archive-mode backup itself, from its start to its stop LSN, and reported such a chain as restorable while `check` reported the missing segments. A FULL backup without its own WAL now makes the chain BROKEN, an incremental one DEGRADED, with the first missing segment shown under the chain status.
 - pg_basebackup backups taken with `-X none` keep an empty `pg_wal/`, and without `--wal-archive` it was taken as their WAL archive: `check` reported every segment the backup needs as missing and `audit` marked the chain BROKEN. Only an external archive is used now; without one, `check` reports `WAL not checked: no WAL archive found`.
 - `audit` reported a pgBackRest chain as restorable when the directory of a backup was gone but `backup.info` still listed it. Such a FULL backup now makes the chain BROKEN, an incremental one DEGRADED, with `backup directory not found` under the chain status.
+- `check --level=checksums` reported `Backup validation: passed` for a pg_basebackup backup without `backup_manifest`, although no file was checked. It now reports `File checksums not checked: no backup_manifest`. The `Total size` line of `list` uses the same size format as the rest of the output.
 
 ### Changed
 
