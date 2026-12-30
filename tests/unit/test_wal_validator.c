@@ -1086,6 +1086,33 @@ START_TEST(test_rec_crc_all_valid)
 }
 END_TEST
 
+/* Segment archived as .gz: headers are not read, a warning says so */
+START_TEST(test_headers_compressed_segment)
+{
+	char           dir[64];
+	char           seg[PATH_MAX];
+	BackupInfo     bi;
+	WALArchiveInfo wi;
+	ValidationResult *r;
+	FILE          *f;
+
+	rec_test_setup(dir, sizeof(dir), &bi, &wi);
+	TEST_SNPRINTF(seg, "%s/000000010000000000000001.gz", dir);
+	f = fopen(seg, "w");
+	ck_assert_ptr_nonnull(f);
+	fclose(f);
+
+	r = check_wal_headers(&bi, &wi);
+	rec_test_teardown(dir);
+
+	ck_assert_ptr_nonnull(r);
+	ck_assert_int_eq(r->error_count, 0);
+	ck_assert_int_eq(r->warning_count, 1);
+	ck_assert_ptr_nonnull(strstr(r->warnings[0], "1 segment is compressed"));
+	free_validation_result(r);
+}
+END_TEST
+
 /* Record [1] has a corrupted CRC → exactly 1 error containing "CRC mismatch" */
 START_TEST(test_rec_crc_mismatch)
 {
@@ -2617,6 +2644,7 @@ wal_validator_suite(void)
 	/* Per-record CRC unit tests */
 	tc_rec_crc = tcase_create("record_crc");
 	tcase_add_test(tc_rec_crc, test_rec_crc_all_valid);
+	tcase_add_test(tc_rec_crc, test_headers_compressed_segment);
 	tcase_add_test(tc_rec_crc, test_rec_crc_mismatch);
 	tcase_add_test(tc_rec_crc, test_rec_crc_invalid_totlen);
 	tcase_add_test(tc_rec_crc, test_rec_crc_zero_skipped);

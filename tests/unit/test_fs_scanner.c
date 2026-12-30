@@ -156,6 +156,48 @@ START_TEST(test_scan_wal_nonexistent)
 END_TEST
 
 /*
+ * Segments compressed by pg_probackup archive-push (<name>.gz) are found;
+ * partial files are not segments; a segment kept both plain and as .gz
+ * is counted once.
+ */
+START_TEST(test_scan_wal_compressed_names)
+{
+	const char *names[] = {
+		"000000010000000000000001",
+		"000000010000000000000002",
+		"000000010000000000000002.gz",
+		"000000010000000000000003.gz.partial",
+		"000000010000000000000004.partial",
+		"000000010000000000000005.gz",
+		"000000010000000000000006.bz2",
+	};
+	char dir[64], path[PATH_MAX], cmd[PATH_MAX + 8];
+
+	TEST_SNPRINTF(dir, "/tmp/pg_fs_walgz_%d", (int)getpid());
+	mkdir(dir, 0755);
+	for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+	{
+		TEST_SNPRINTF(path, "%s/%s", dir, names[i]);
+		FILE *f = fopen(path, "w");
+		ck_assert_ptr_nonnull(f);
+		fclose(f);
+	}
+
+	WALArchiveInfo *info = scan_wal_archive(dir);
+	TEST_SNPRINTF(cmd, "rm -rf %s", dir);
+	TEST_SYSTEM(cmd);
+
+	ck_assert_ptr_nonnull(info);
+	ck_assert_int_eq(info->segment_count, 3);
+	ck_assert_uint_eq(info->segments[0].seg_id, 1);
+	ck_assert_uint_eq(info->segments[1].seg_id, 2);
+	ck_assert_uint_eq(info->segments[2].seg_id, 5);
+
+	free_wal_archive_info(info);
+}
+END_TEST
+
+/*
  * scan_wal_archive() on the real archive finds expected segments.
  */
 START_TEST(test_scan_wal_real)
@@ -197,6 +239,7 @@ fs_scanner_suite(void)
 	tcase_add_test(tc_unit, test_scan_nonexistent_dir);
 	tcase_add_test(tc_unit, test_scan_empty_dir);
 	tcase_add_test(tc_unit, test_free_null_list);
+	tcase_add_test(tc_unit, test_scan_wal_compressed_names);
 	suite_add_tcase(s, tc_unit);
 
 	TCase *tc_int = tcase_create("Integration");

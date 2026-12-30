@@ -33,6 +33,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - pg_basebackup backups taken with `-X none` keep an empty `pg_wal/`, and without `--wal-archive` it was taken as their WAL archive: `check` reported every segment the backup needs as missing and `audit` marked the chain BROKEN. Only an external archive is used now; without one, `check` reports `WAL not checked: no WAL archive found`.
 - `audit` reported a pgBackRest chain as restorable when the directory of a backup was gone but `backup.info` still listed it. Such a FULL backup now makes the chain BROKEN, an incremental one DEGRADED, with `backup directory not found` under the chain status.
 - `check --level=checksums` reported `Backup validation: passed` for a pg_basebackup backup without `backup_manifest`, although no file was checked. It now reports `File checksums not checked: no backup_manifest`. The `Total size` line of `list` uses the same size format as the rest of the output.
+- WAL segments compressed by pg_probackup `archive-push --compress` (`<segment>.gz`, the only WAL compression pg_probackup supports) were not seen: `check --level=checksums` reported every segment as missing and `audit` marked the chains BROKEN. Such segments are now found; `check` reports `WAL headers not checked: N segments are compressed (.gz)`, as they are not decompressed. Partial files (`.partial`, `.gz.partial`) are still not taken as segments. At `--level=full` warnings of the archive-wide header check are shown and counted instead of being dropped.
 
 ### Changed
 

@@ -48,9 +48,6 @@ Remaining:
   end of the oldest usable backup, not its start; the latest one
   requires every ancestor in the chain to be usable; WAL coverage after
   a backup is checked per timeline and with the real segment size.
-- **Compressed pg_probackup WAL** — M. Segments stored as `.gz` by
-  `archive-push --compress` are currently not seen, which reports
-  segments as missing.
 - **Time-range filters (`--since` / `--before`)** — S. For `list`,
   `audit` and `stat`: bound analysis to a window, e.g. to find the last
   valid backup before an incident.
@@ -70,7 +67,8 @@ Groundwork that every new backup tool and the cloud storage depend on.
   (list, stat, read a range). Local filesystem first; it is the
   prerequisite for S3.
 - **Decompression** — M. gzip, lz4, zstd, bzip2, xz as optional build
-  dependencies, used for WAL and backup files of every tool.
+  dependencies, used for WAL and backup files of every tool. Brings
+  header checks and segment size detection to `.gz` WAL of pg_probackup.
 - **JSON output** — M. Structured output for all commands, for
   monitoring and automation. Comes with separating analysis from
   rendering, which also makes the analysis testable.
