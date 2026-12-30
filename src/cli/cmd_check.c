@@ -379,12 +379,17 @@ check_group_archive(WalArchiveGroup *group, BackupInfo *backups, ValidationLevel
 				for (int i = 0; i < arch_result->error_count; i++)
 					printf("          %s\n", arch_result->errors[i]);
 			}
-			else
+			for (int i = 0; i < arch_result->warning_count; i++)
+				printf("  %s[WARNING]%s %s\n",
+					   use_color ? COLOR_YELLOW : "", use_color ? COLOR_RESET : "",
+					   arch_result->warnings[i]);
+			if (arch_result->error_count == 0 && arch_result->warning_count == 0)
 			{
 				printf("  %s[OK]%s WAL archive: all segment headers valid\n",
 					   use_color ? COLOR_GREEN : "", use_color ? COLOR_RESET : "");
 			}
 			errors += arch_result->error_count;
+			*warnings += arch_result->warning_count;
 			free_validation_result(arch_result);
 		}
 	}

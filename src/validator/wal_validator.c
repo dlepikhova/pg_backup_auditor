@@ -868,6 +868,29 @@ free_wal_gaps(WALGap *gaps)
 	}
 }
 
+/* Archived as <name>.gz: present, but its headers cannot be read */
+static bool
+compressed_segment_exists(const char *seg_path)
+{
+	char gz_path[PATH_MAX + 4];
+
+	snprintf(gz_path, sizeof(gz_path), "%s.gz", seg_path);
+	return file_exists(gz_path);
+}
+
+static void
+warn_compressed_not_checked(ValidationResult *result, int compressed)
+{
+	char msg[128];
+
+	if (compressed == 0)
+		return;
+	snprintf(msg, sizeof(msg),
+			 "WAL headers not checked: %d segment%s compressed (.gz)",
+			 compressed, compressed == 1 ? " is" : "s are");
+	add_warning(result, msg);
+}
+
 /*
  * Check WAL segment file headers for validity.
  *
@@ -887,6 +910,7 @@ check_wal_headers(BackupInfo *backup, WALArchiveInfo *wal_info)
 	char				seg_filename[32];
 	char				seg_path[PATH_MAX];
 	int					checked = 0;
+	int					compressed = 0;
 	uint32_t			seg_size;
 	XLogSegNo			first, last;
 
@@ -920,7 +944,12 @@ check_wal_headers(BackupInfo *backup, WALArchiveInfo *wal_info)
 		path_join(seg_path, sizeof(seg_path),
 				  wal_info->archive_path, seg_filename);
 
-		if (file_exists(seg_path))
+		if (!file_exists(seg_path))
+		{
+			if (compressed_segment_exists(seg_path))
+				compressed++;
+		}
+		else
 		{
 			uint64_t expected_pageaddr = segno_to_lsn(segno, seg_size);
 			int      errors_before = result->error_count;
@@ -940,6 +969,8 @@ check_wal_headers(BackupInfo *backup, WALArchiveInfo *wal_info)
 		}
 		/* Missing segments are skipped — check_wal_availability reports them */
 	}
+
+	warn_compressed_not_checked(result, compressed);
 
 	if (result->error_count == 0)
 		log_debug("Backup %s: WAL headers OK (%d segment%s checked)",
@@ -1343,7 +1374,7 @@ ValidationResult*
 check_wal_archive_headers(WALArchiveInfo *wal_info)
 {
 	ValidationResult   *result;
-	int					i, checked = 0;
+	int					i, checked = 0, compressed = 0;
 	char				seg_filename[32];
 	char				seg_path[PATH_MAX];
 
@@ -1367,7 +1398,11 @@ check_wal_archive_headers(WALArchiveInfo *wal_info)
 				  wal_info->archive_path, seg_filename);
 
 		if (!file_exists(seg_path))
+		{
+			if (compressed_segment_exists(seg_path))
+				compressed++;
 			continue;
+		}
 
 		uint64_t expected_pageaddr = segno_to_lsn(seg_to_segno(seg, seg_size), seg_size);
 
@@ -1386,6 +1421,8 @@ check_wal_archive_headers(WALArchiveInfo *wal_info)
 
 		checked++;
 	}
+
+	warn_compressed_not_checked(result, compressed);
 
 	if (result->error_count == 0)
 		log_debug("WAL archive headers OK (%d segment%s checked)",

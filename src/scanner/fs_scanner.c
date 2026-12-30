@@ -229,6 +229,22 @@ compare_wal_segments(const void *a, const void *b)
 	return 0;
 }
 
+/* Segment name, plain or with .gz (pg_probackup archive-push --compress) */
+static bool
+parse_archived_wal_name(const char *name, WALSegmentName *seg)
+{
+	char	base[25];
+	size_t	len = strlen(name);
+
+	if (len == 24)
+		return parse_wal_filename(name, seg);
+	if (len != 27 || strcmp(name + 24, ".gz") != 0)
+		return false;
+	memcpy(base, name, 24);
+	base[24] = '\0';
+	return parse_wal_filename(base, seg);
+}
+
 /*
  * Scan WAL archive directory
  */
@@ -281,7 +297,7 @@ scan_wal_archive(const char *wal_archive_dir)
 			continue;
 
 		/* Try to parse as WAL filename */
-		if (!parse_wal_filename(entry->d_name, &seg))
+		if (!parse_archived_wal_name(entry->d_name, &seg))
 			continue;  /* Not a WAL segment, skip */
 
 		/* Resize array if needed */
@@ -309,7 +325,15 @@ scan_wal_archive(const char *wal_archive_dir)
 	/* Sort segments by timeline, log_id, seg_id */
 	if (segment_count > 0)
 	{
+		int unique = 1;
+
 		qsort(segments, segment_count, sizeof(WALSegmentName), compare_wal_segments);
+
+		/* A segment kept both plain and as .gz is counted once */
+		for (int i = 1; i < segment_count; i++)
+			if (compare_wal_segments(&segments[i], &segments[unique - 1]) != 0)
+				segments[unique++] = segments[i];
+		segment_count = unique;
 	}
 
 	/* Store results */
