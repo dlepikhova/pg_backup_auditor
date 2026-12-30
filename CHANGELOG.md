@@ -28,6 +28,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - WAL inside tar-format pg_basebackup backups was not checked, while `check` reported `WAL not verified ... database/pg_wal/ missing`, a pg_probackup path, after trying to open `pg_wal.tar` as a directory; WAL fetched into `base.tar` (`-X fetch`) was shown as WAL mode `none`. Such WAL is now reported as `WAL not checked: it is inside pg_wal.tar` (or `base.tar`), and `-X fetch` backups are shown as `embedded`. Unpacking tar archives is planned together with decompression.
 - `list` columns were shifted for backup IDs longer than 20 characters, such as pgBackRest differential and incremental labels. The BACKUP ID column now widens to the longest ID in the directory, tree indentation included.
 - `check --backup-id` checked the WAL archives of all instances in the directory, so a gap or a missing archive of another instance was reported for the selected backup and changed the exit code. Only the archive of the selected backup is checked now. When the same ID exists in several instances, each of these backups is checked; before, only the first one was.
+- `audit` did not check that the WAL archive holds the WAL of each archive-mode backup itself, from its start to its stop LSN, and reported such a chain as restorable while `check` reported the missing segments. A FULL backup without its own WAL now makes the chain BROKEN, an incremental one DEGRADED, with the first missing segment shown under the chain status.
 
 ### Changed
 
