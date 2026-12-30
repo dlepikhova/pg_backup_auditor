@@ -1017,19 +1017,7 @@ cmd_list_main(int argc, char **argv)
 
 	/* Format total size */
 	if (stats.total_bytes > 0)
-	{
-		double size_mb = stats.total_bytes / (1024.0 * 1024.0);
-		if (size_mb > 1024)
-		{
-			double size_gb = size_mb / 1024.0;
-			if (size_gb > 1024)
-				snprintf(total_size_str, sizeof(total_size_str), "%.2f TB", size_gb / 1024.0);
-			else
-				snprintf(total_size_str, sizeof(total_size_str), "%.2f GB", size_gb);
-		}
-		else
-			snprintf(total_size_str, sizeof(total_size_str), "%.2f MB", size_mb);
-	}
+		format_bytes(stats.total_bytes, total_size_str, sizeof(total_size_str));
 	else
 		snprintf(total_size_str, sizeof(total_size_str), "N/A");
 

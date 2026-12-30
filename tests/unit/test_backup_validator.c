@@ -1681,7 +1681,7 @@ START_TEST(test_manifest_null_input)
 }
 END_TEST
 
-/* No backup_manifest file → NULL (not applicable) */
+/* No backup_manifest file → warning: file checksums not checked */
 START_TEST(test_manifest_no_manifest)
 {
 	setup_test_dirs();
@@ -1689,7 +1689,11 @@ START_TEST(test_manifest_no_manifest)
 	BackupInfo        bi  = make_bb_backup(false);
 	ValidationResult *res = check_manifest_checksums(&bi);
 
-	ck_assert_ptr_null(res);
+	ck_assert_ptr_nonnull(res);
+	ck_assert_int_eq(res->error_count, 0);
+	ck_assert_int_eq(res->warning_count, 1);
+	ck_assert_str_eq(res->warnings[0], "File checksums not checked: no backup_manifest");
+	free_validation_result(res);
 
 	teardown_test_dirs();
 }

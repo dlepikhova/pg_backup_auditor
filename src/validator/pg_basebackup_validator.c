@@ -225,7 +225,8 @@ pg_basebackup_get_embedded_wal(BackupInfo *backup)
  * Also verifies the manifest's own integrity checksum
  * ("Manifest-Checksum" covers all manifest bytes before that key).
  *
- * Returns NULL when backup_manifest does not exist (not applicable).
+ * Without backup_manifest the result holds a warning that file checksums
+ * are not checked.
  * Tar-format backups: only the manifest self-checksum is verified
  * (individual files inside the tar are not accessible without unpacking).
  * ------------------------------------------------------------------ */
@@ -327,13 +328,17 @@ check_manifest_checksums(BackupInfo *backup)
 	path_join(manifest_path, sizeof(manifest_path),
 			  backup->backup_path, "backup_manifest");
 
-	if (!file_exists(manifest_path))
-		return NULL;   /* not applicable — no manifest */
-
 	result = calloc(1, sizeof(ValidationResult));
 	if (result == NULL)
 		return NULL;
 	result->status = BACKUP_STATUS_OK;
+
+	/* Without a manifest there is nothing to check the files against */
+	if (!file_exists(manifest_path))
+	{
+		add_warning(result, "File checksums not checked: no backup_manifest");
+		return result;
+	}
 
 	is_tar = has_tar_file(backup->backup_path, "base.tar");
 
