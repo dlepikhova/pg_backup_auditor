@@ -4,6 +4,8 @@ itself, from its start to its stop LSN: without it the backup cannot be
 restored.
 """
 
+import shutil
+
 from conftest import lsn_segment
 
 
@@ -71,3 +73,20 @@ def test_pgbackrest_archive_not_scanned(auditor, pgbackrest_repo):
 
     # The pgBackRest archive is not scanned, there is nothing to check against
     assert "cannot be restored" not in r.stdout, r.stdout
+
+
+def test_pgbackrest_full_directory_gone(auditor, pgbackrest_repo):
+    # backup.info still lists the FULL, its directory is gone
+    root = pgbackrest_repo({"demo": [
+        {"label": "20261001-100000F", "type": "full",
+         "start-lsn": "0/2000028", "stop-lsn": "0/2000100"},
+        {"label": "20261001-100000F_20261002-100000D", "type": "diff",
+         "prior": "20261001-100000F", "start-lsn": "0/3000028", "stop-lsn": "0/3000100",
+         "timestamp-start": 1790935200}]})
+    shutil.rmtree(root / "backup" / "demo" / "20261001-100000F")
+
+    r = auditor("audit", "-B", root)
+
+    assert "Status:                  [BROKEN]" in r.stdout, r.stdout
+    assert "20261001-100000F: backup directory not found, cannot be restored" in r.stdout
+    assert "Verdict: CRITICAL" in r.stdout
