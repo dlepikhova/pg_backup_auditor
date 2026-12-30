@@ -43,10 +43,10 @@ jobs:
           # broad enough to cover most production servers.
           - os: ubuntu-22.04
             target: linux-x86_64
-          - os: macos-26
+          - os: macos-15
             target: macos-arm64
             # Same minimum macOS as the binaries built on the former
-            # macos-14 runner; without it the binary needs macOS 26
+            # macos-14 runner; without it the binary needs macOS 15
             macos_deployment_target: "14.0"
 
     steps:
