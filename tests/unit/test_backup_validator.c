@@ -784,7 +784,7 @@ START_TEST(test_chain_missing_parent)
 }
 END_TEST
 
-/* DELTA whose parent has CORRUPT status → 1 error */
+/* DELTA whose parent has CORRUPT status → chain warning, the DELTA itself is fine */
 START_TEST(test_chain_corrupt_parent)
 {
 	BackupInfo full  = make_chain_bi("FULL50", BACKUP_TYPE_FULL,
@@ -796,16 +796,16 @@ START_TEST(test_chain_corrupt_parent)
 
 	ValidationResult *res = validate_backup_chain(&delta, &delta, NULL, VALIDATION_LEVEL_BASIC);
 	ck_assert_ptr_nonnull(res);
-	ck_assert_int_ge(res->error_count, 1);
+	ck_assert_int_eq(res->error_count, 0);
 	bool found = false;
-	for (int i = 0; i < res->error_count; i++)
-		if (strstr(res->errors[i], "CORRUPT")) found = true;
-	ck_assert_msg(found, "expected error about CORRUPT parent");
+	for (int i = 0; i < res->warning_count; i++)
+		if (strstr(res->warnings[i], "Chain broken") && strstr(res->warnings[i], "CORRUPT")) found = true;
+	ck_assert_msg(found, "expected chain warning about CORRUPT parent");
 	free_validation_result(res);
 }
 END_TEST
 
-/* DELTA whose parent has ORPHAN status → 1 error */
+/* DELTA whose parent has ORPHAN status → chain warning, the DELTA itself is fine */
 START_TEST(test_chain_orphan_parent)
 {
 	BackupInfo full  = make_chain_bi("FULL60", BACKUP_TYPE_FULL,
@@ -817,11 +817,11 @@ START_TEST(test_chain_orphan_parent)
 
 	ValidationResult *res = validate_backup_chain(&delta, &delta, NULL, VALIDATION_LEVEL_BASIC);
 	ck_assert_ptr_nonnull(res);
-	ck_assert_int_ge(res->error_count, 1);
+	ck_assert_int_eq(res->error_count, 0);
 	bool found = false;
-	for (int i = 0; i < res->error_count; i++)
-		if (strstr(res->errors[i], "ORPHAN")) found = true;
-	ck_assert_msg(found, "expected error about ORPHAN parent");
+	for (int i = 0; i < res->warning_count; i++)
+		if (strstr(res->warnings[i], "Chain broken") && strstr(res->warnings[i], "ORPHAN")) found = true;
+	ck_assert_msg(found, "expected chain warning about ORPHAN parent");
 	free_validation_result(res);
 }
 END_TEST

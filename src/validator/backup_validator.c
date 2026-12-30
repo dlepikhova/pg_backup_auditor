@@ -500,16 +500,19 @@ validate_backup_chain(BackupInfo *backup, BackupInfo *all_backups,
 				break;
 			}
 
-			/* Check parent status before validating */
+			/*
+			 * An unusable parent breaks the chain, not this backup: it is
+			 * intact and restorable with a good copy of the parent.
+			 */
 			if (!backup_status_is_usable(parent->status) &&
 				parent->status != BACKUP_STATUS_RUNNING)
 			{
 				snprintf(msg, sizeof(msg),
-						 "Parent backup %s has status %s — chain is not "
-						 "restorable",
+						 "Chain broken: parent backup %s has status %s, this "
+						 "backup cannot be restored from this catalog",
 						 parent->backup_id,
 						 backup_status_to_string(parent->status));
-				add_error(result, msg);
+				add_warning(result, msg);
 				break;
 			}
 
