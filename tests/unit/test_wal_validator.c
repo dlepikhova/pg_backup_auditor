@@ -2062,6 +2062,75 @@ START_TEST(test_xchain_adjacent_to_switch)
 }
 END_TEST
 
+/*
+ * Check the archive headers of one segment 00000002...<seg_id> whose header
+ * says header_tli; switch_lsn (NULL for none) goes to 00000002.history.
+ */
+static ValidationResult *
+check_switch_segment(uint32_t seg_id, uint32_t header_tli,
+					 const char *switch_lsn)
+{
+	char           dir[64];
+	char           seg[PATH_MAX];
+	char           cmd[80];
+	WALSegmentName segs[] = { {2, 0, seg_id} };
+	WALArchiveInfo wi;
+	ValidationResult *r;
+
+	TEST_SNPRINTF(dir, "/tmp/pg_xtli_%d", (int)getpid());
+	mkdir(dir, 0755);
+	if (switch_lsn != NULL)
+		write_history_file(dir, 2, 1, switch_lsn);
+	TEST_SNPRINTF(seg, "%s/0000000200000000%08X", dir, seg_id);
+	write_arch_test_seg(seg, header_tli, (uint64_t)seg_id * 0x1000000ULL);
+
+	memset(&wi, 0, sizeof(wi));
+	str_copy(wi.archive_path, dir, sizeof(wi.archive_path));
+	wi.segment_count = 1;
+	wi.segments = segs;
+
+	r = check_wal_archive_headers(&wi);
+
+	TEST_SNPRINTF(cmd, "rm -rf %s", dir);
+	TEST_SYSTEM(cmd);
+	return r;
+}
+
+/* Switch segment starts with pages of the parent timeline: no error */
+START_TEST(test_headers_tli_switch_segment)
+{
+	ValidationResult *r = check_switch_segment(5, 1, "0/50000A0");
+
+	ck_assert_ptr_nonnull(r);
+	ck_assert_int_eq(r->error_count, 0);
+	free_validation_result(r);
+}
+END_TEST
+
+/* Switch seen in the header but no history file: cannot be restored */
+START_TEST(test_headers_tli_switch_no_history)
+{
+	ValidationResult *r = check_switch_segment(5, 1, NULL);
+
+	ck_assert_ptr_nonnull(r);
+	ck_assert_int_eq(r->error_count, 1);
+	ck_assert(strstr(r->errors[0], "00000002.history not found") != NULL);
+	free_validation_result(r);
+}
+END_TEST
+
+/* Parent timeline in a segment after the switch is still a mismatch */
+START_TEST(test_headers_tli_after_switch)
+{
+	ValidationResult *r = check_switch_segment(6, 1, "0/50000A0");
+
+	ck_assert_ptr_nonnull(r);
+	ck_assert_int_eq(r->error_count, 1);
+	ck_assert(strstr(r->errors[0], "timeline mismatch") != NULL);
+	free_validation_result(r);
+}
+END_TEST
+
 /* ======================================================================
  * Stream backup WAL validation tests
  *
@@ -2682,6 +2751,9 @@ wal_validator_suite(void)
 	tcase_add_test(tc_xchain, test_xchain_pre_switch_missing);
 	tcase_add_test(tc_xchain, test_xchain_post_switch_missing);
 	tcase_add_test(tc_xchain, test_xchain_adjacent_to_switch);
+	tcase_add_test(tc_xchain, test_headers_tli_switch_segment);
+	tcase_add_test(tc_xchain, test_headers_tli_switch_no_history);
+	tcase_add_test(tc_xchain, test_headers_tli_after_switch);
 	suite_add_tcase(s, tc_xchain);
 
 	/* Integration tests with real pg_probackup backup */

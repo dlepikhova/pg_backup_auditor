@@ -32,6 +32,9 @@
  * Internal helpers
  * ----------------------------------------------------------------------- */
 
+static bool history_page_tli(const char *archive_path, uint32_t file_tli,
+							 XLogRecPtr lsn, uint32_t *tli_out);
+
 /*
  * Add error message to a ValidationResult
  */
@@ -151,11 +154,14 @@ read_u64le(const uint8_t *buf, int off)
 /*
  * Read and validate the XLogLongPageHeaderData from one WAL segment,
  * plus CRC32C of the first XLogRecord if it fits in the read buffer.
- * Returns true if everything looks valid.
+ * expected_tli is the timeline in the segment name; the first segment of a
+ * new timeline starts with pages of its parent, checked by the history file
+ * in archive_path.  Returns true if everything looks valid.
  */
 static bool
 validate_wal_segment_header(const char *seg_path,
 							const char *seg_filename,
+							const char *archive_path,
 							uint32_t expected_tli,
 							uint64_t expected_pageaddr,
 							ValidationResult *result)
@@ -224,15 +230,31 @@ validate_wal_segment_header(const char *seg_path,
 		ok = false;
 	}
 
-	/* Timeline must match the backup */
+	/* Timeline must match the segment name, or its history at a switch */
 	if (xlp_tli != expected_tli)
 	{
-		snprintf(msg, sizeof(msg),
-				 "WAL segment %s: timeline mismatch "
-				 "(header=%u, backup expects %u)",
-				 seg_filename, xlp_tli, expected_tli);
-		add_error(result, msg);
-		ok = false;
+		uint32_t page_tli = expected_tli;
+
+		if (xlp_tli < expected_tli &&
+			!history_page_tli(archive_path, expected_tli,
+							  expected_pageaddr, &page_tli))
+		{
+			snprintf(msg, sizeof(msg),
+					 "WAL segment %s: timeline switch from %u to %u, "
+					 "%08X.history not found, cannot be restored",
+					 seg_filename, xlp_tli, expected_tli, expected_tli);
+			add_error(result, msg);
+			ok = false;
+		}
+		else if (xlp_tli != page_tli)
+		{
+			snprintf(msg, sizeof(msg),
+					 "WAL segment %s: timeline mismatch "
+					 "(header=%u, backup expects %u)",
+					 seg_filename, xlp_tli, page_tli);
+			add_error(result, msg);
+			ok = false;
+		}
 	}
 
 	/* Page address must match the start of this segment */
@@ -955,6 +977,7 @@ check_wal_headers(BackupInfo *backup, WALArchiveInfo *wal_info)
 			int      errors_before = result->error_count;
 
 			validate_wal_segment_header(seg_path, seg_filename,
+										wal_info->archive_path,
 										backup->timeline, expected_pageaddr,
 										result);
 
@@ -989,83 +1012,126 @@ check_wal_headers(BackupInfo *backup, WALArchiveInfo *wal_info)
  * ----------------------------------------------------------------------- */
 
 /*
- * Parse a PostgreSQL timeline history file and return the switch LSN at which
- * the given parent_tli transitioned to new_tli.
- *
- * History file: NNNNNNNN.history in the WAL archive.
+ * Open NNNNNNNN.history of timeline tli in the WAL archive, or NULL.
  * Non-comment lines: <parent_tli><whitespace><switch_lsn><whitespace><reason>
  * Example: "1\t0/5000000\tno recovery target specified\n"
- *
- * Returns true and sets *switch_lsn_out if the entry is found, false if the
- * file is absent or the parent timeline entry is missing / unparseable.
+ */
+static FILE *
+open_history_file(const char *archive_path, uint32_t tli)
+{
+	char   history_filename[32];
+	char   history_path[PATH_MAX];
+
+	snprintf(history_filename, sizeof(history_filename), "%08X.history", tli);
+	path_join(history_path, sizeof(history_path),
+			  archive_path, history_filename);
+	return fopen(history_path, "r");
+}
+
+/*
+ * Parse one history file line into its parent timeline and switch LSN.
+ * Returns false for comment, blank and malformed lines.
+ */
+static bool
+parse_history_line(const char *line, uint32_t *tli_out, XLogRecPtr *lsn_out)
+{
+	const char   *p = line;
+	const char   *end;
+	char         *num_end;
+	unsigned long tli_val;
+	char          lsn_buf[32];
+	size_t        lsn_len;
+
+	while (*p == ' ' || *p == '\t') p++;
+	if (*p == '#' || *p == '\n' || *p == '\r' || *p == '\0')
+		return false;
+
+	tli_val = strtoul(p, &num_end, 10);
+	if (num_end == p)
+		return false;
+
+	p = num_end;
+	while (*p == ' ' || *p == '\t') p++;
+
+	end = p;
+	while (*end && *end != ' ' && *end != '\t' &&
+		   *end != '\n' && *end != '\r')
+		end++;
+
+	lsn_len = (size_t)(end - p);
+	if (lsn_len == 0 || lsn_len >= sizeof(lsn_buf))
+		return false;
+
+	memcpy(lsn_buf, p, lsn_len);
+	lsn_buf[lsn_len] = '\0';
+	if (!parse_lsn(lsn_buf, lsn_out))
+		return false;
+
+	*tli_out = (uint32_t)tli_val;
+	return true;
+}
+
+/*
+ * Return the switch LSN at which parent_tli transitioned to new_tli, read
+ * from new_tli's history file.  Returns false if the file is absent or the
+ * parent timeline entry is missing / unparseable.
  */
 static bool
 parse_history_switchpoint(const char *archive_path, uint32_t new_tli,
 						  uint32_t parent_tli, XLogRecPtr *switch_lsn_out)
 {
-	char   history_filename[32];
-	char   history_path[PATH_MAX];
-	FILE  *fp;
-	char   line[256];
+	FILE       *fp = open_history_file(archive_path, new_tli);
+	char        line[256];
+	uint32_t    tli;
+	XLogRecPtr  lsn;
+	bool        found = false;
 
-	snprintf(history_filename, sizeof(history_filename),
-			 "%08X.history", new_tli);
-	path_join(history_path, sizeof(history_path),
-			  archive_path, history_filename);
-
-	fp = fopen(history_path, "r");
 	if (fp == NULL)
 		return false;
 
-	while (fgets(line, sizeof(line), fp) != NULL)
+	while (!found && fgets(line, sizeof(line), fp) != NULL)
 	{
-		char         *p = line;
-		char         *end;
-		unsigned long tli_val;
-		char          lsn_buf[32];
-		size_t        lsn_len;
-
-		/* Skip leading whitespace */
-		while (*p == ' ' || *p == '\t') p++;
-
-		/* Skip comment / blank lines */
-		if (*p == '#' || *p == '\n' || *p == '\r' || *p == '\0')
-			continue;
-
-		/* Parse parent timeline number */
-		tli_val = strtoul(p, &end, 10);
-		if (end == p)
-			continue;	/* no digits — malformed line */
-
-		if ((uint32_t)tli_val != parent_tli)
-			continue;
-
-		/* Skip whitespace between tli and LSN */
-		p = end;
-		while (*p == ' ' || *p == '\t') p++;
-
-		/* Extract the LSN token (non-whitespace, non-newline chars) */
-		end = p;
-		while (*end && *end != ' ' && *end != '\t' &&
-			   *end != '\n' && *end != '\r')
-			end++;
-
-		lsn_len = (size_t)(end - p);
-		if (lsn_len == 0 || lsn_len >= sizeof(lsn_buf))
-			continue;
-
-		memcpy(lsn_buf, p, lsn_len);
-		lsn_buf[lsn_len] = '\0';
-
-		if (parse_lsn(lsn_buf, switch_lsn_out))
+		if (parse_history_line(line, &tli, &lsn) && tli == parent_tli)
 		{
-			fclose(fp);
-			return true;
+			*switch_lsn_out = lsn;
+			found = true;
 		}
 	}
 
 	fclose(fp);
-	return false;
+	return found;
+}
+
+/*
+ * Timeline of the WAL at lsn as seen from file_tli: the parent of the first
+ * history entry whose switch LSN lies after lsn, otherwise file_tli itself
+ * (same rule as PostgreSQL's tliOfPointInHistory).  Returns false if the
+ * history file of file_tli cannot be opened.
+ */
+static bool
+history_page_tli(const char *archive_path, uint32_t file_tli,
+				 XLogRecPtr lsn, uint32_t *tli_out)
+{
+	FILE       *fp = open_history_file(archive_path, file_tli);
+	char        line[256];
+	uint32_t    tli;
+	XLogRecPtr  switch_lsn;
+
+	if (fp == NULL)
+		return false;
+
+	*tli_out = file_tli;
+	while (fgets(line, sizeof(line), fp) != NULL)
+	{
+		if (parse_history_line(line, &tli, &switch_lsn) && lsn < switch_lsn)
+		{
+			*tli_out = tli;
+			break;
+		}
+	}
+
+	fclose(fp);
+	return true;
 }
 
 /*
@@ -1409,6 +1475,7 @@ check_wal_archive_headers(WALArchiveInfo *wal_info)
 		int errors_before = result->error_count;
 
 		validate_wal_segment_header(seg_path, seg_filename,
+									wal_info->archive_path,
 									seg->timeline, expected_pageaddr,
 									result);
 
