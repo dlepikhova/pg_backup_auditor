@@ -214,6 +214,46 @@ START_TEST(test_scan_missing_backup_label)
 }
 END_TEST
 
+/*
+ * Plain backup with backup_manifest but without backup_label: LSNs come from
+ * the manifest, the ID is the directory name, no start time is made up, and
+ * the structure check reports it as not restorable.
+ */
+START_TEST(test_scan_plain_without_label)
+{
+	setup_test_directories();
+
+	char path[PATH_MAX];
+	TEST_SNPRINTF(path, "%s/backup_label", plain_backup_dir);
+	unlink(path);
+	TEST_SNPRINTF(path, "%s/backup_manifest", plain_backup_dir);
+	FILE *fp = fopen(path, "w");
+	fprintf(fp, "{ \"WAL-Ranges\": [\n");
+	fprintf(fp, "{ \"Timeline\": 1, \"Start-LSN\": \"0/2000028\", \"End-LSN\": \"0/2000100\" }\n");
+	fprintf(fp, "] }\n");
+	fclose(fp);
+
+	BackupInfo *info = pg_basebackup_adapter.scan(plain_backup_dir);
+
+	ck_assert_ptr_nonnull(info);
+	ck_assert_str_eq(info->backup_id, "plain_backup");
+	ck_assert_int_eq(info->start_time, 0);
+	ck_assert_uint_eq(info->start_lsn, 0x2000028);
+
+	ValidationResult *r = pg_basebackup_validate_structure(info);
+	ck_assert_ptr_nonnull(r);
+	bool found = false;
+	for (int i = 0; i < r->error_count; i++)
+		if (strcmp(r->errors[i], "Missing backup_label") == 0)
+			found = true;
+	ck_assert(found);
+
+	free_validation_result(r);
+	free(info);
+	teardown_test_directories();
+}
+END_TEST
+
 /* Test: backup_id generation from timestamp */
 START_TEST(test_backup_id_generation)
 {
@@ -531,6 +571,7 @@ pg_basebackup_suite(void)
 	tcase_add_test(tc_scan, test_scan_plain_backup);
 	tcase_add_test(tc_scan, test_scan_tar_backup);
 	tcase_add_test(tc_scan, test_scan_missing_backup_label);
+	tcase_add_test(tc_scan, test_scan_plain_without_label);
 	suite_add_tcase(s, tc_scan);
 
 	/* Test case for metadata parsing */

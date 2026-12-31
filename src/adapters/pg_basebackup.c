@@ -178,8 +178,8 @@ is_plain_format(const char *path)
 
 	/* Check for backup_label or backup_manifest
 	 * backup_label - traditional marker (all versions)
-	 * backup_manifest - PostgreSQL 13+ with --manifest-checksums
-	 * pg_combinebackup removes backup_label but keeps backup_manifest
+	 * backup_manifest - PostgreSQL 13+; a directory with it but without
+	 * backup_label is still listed so that check and audit report it
 	 */
 	path_join(file_path, sizeof(file_path), path, "backup_label");
 	if (file_exists(file_path))
@@ -202,7 +202,7 @@ is_plain_format(const char *path)
  * Supports:
  * - Plain format (directory with backup_label/backup_manifest, base/, global/)
  * - Tar format (base.tar[.gz|.bz2|.lz4|.zst|etc])
- * - pg_combinebackup output (PostgreSQL 17+)
+ * - pg_combinebackup output (PostgreSQL 17+, has backup_label as well)
  */
 static bool
 pg_basebackup_detect(const char *path)
@@ -495,7 +495,7 @@ pg_basebackup_read_metadata(const char *backup_path, BackupInfo *info)
 
 		if (fp == NULL)
 		{
-			/* backup_label not found, try backup_manifest (pg_combinebackup) */
+			/* backup_label not found, take LSNs from backup_manifest */
 			log_debug("backup_label not found, trying backup_manifest");
 
 			char manifest_path[PATH_MAX];
@@ -504,7 +504,7 @@ pg_basebackup_read_metadata(const char *backup_path, BackupInfo *info)
 
 			if (parse_backup_manifest(manifest_path, info, &has_wal_status) == STATUS_OK)
 			{
-				log_debug("Successfully parsed backup_manifest for pg_combinebackup backup");
+				log_debug("Parsed backup_manifest of a backup without backup_label");
 				return STATUS_OK;
 			}
 
@@ -823,15 +823,15 @@ parse_quoted_lsn(const char *line, const char *key, uint64_t *out)
 /*
  * parse_backup_manifest — read backup_manifest for metadata.
  *
- * Primary use: pg_combinebackup (no backup_label) — extracts Timeline,
- * Start-LSN, and generates a synthetic backup_id/start_time.
+ * Primary use: a backup without backup_label — extracts Timeline and
+ * Start-LSN; backup_id stays the directory name, start_time stays unset.
  *
  * Supplemental use (called after backup_label is parsed): overrides
  * stop_lsn with the more accurate End-LSN from WAL-Ranges, and sets
  * end_time from the manifest file's mtime (written last by pg_basebackup).
  *
  * The `supplemental` flag controls which fields are updated:
- *   false — full parse, fills start_lsn / timeline / backup_id / start_time
+ *   false — full parse, fills start_lsn / timeline
  *   true  — only updates stop_lsn and end_time (leaves other fields alone)
  */
 /*
@@ -847,7 +847,6 @@ parse_manifest_stream(FILE *fp, BackupInfo *info, bool *has_wal_status)
 	bool   found_timeline = false;
 	bool   found_start_lsn = false;
 	bool   found_end_lsn = false;
-	time_t now;
 
 	*has_wal_status = false;
 	while (fgets(line, sizeof(line), fp) != NULL)
@@ -900,24 +899,6 @@ parse_manifest_stream(FILE *fp, BackupInfo *info, bool *has_wal_status)
 	{
 		log_warning("backup_manifest does not contain Timeline or Start-LSN");
 		return STATUS_ERROR;
-	}
-
-	/* For pg_combinebackup (no backup_label): generate synthetic backup_id */
-	if (info->start_time == 0)
-	{
-		struct tm tm_now;
-
-		now = time(NULL);
-		localtime_r(&now, &tm_now);
-		snprintf(info->backup_id, sizeof(info->backup_id),
-				 "%04d%02d%02d-%02d%02d%02d",
-				 tm_now.tm_year + 1900,
-				 tm_now.tm_mon + 1,
-				 tm_now.tm_mday,
-				 tm_now.tm_hour,
-				 tm_now.tm_min,
-				 tm_now.tm_sec);
-		info->start_time = now;
 	}
 
 	log_debug("Parsed backup_manifest: timeline=%u, start_lsn=%llX, stop_lsn=%llX",

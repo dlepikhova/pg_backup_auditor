@@ -569,6 +569,46 @@ assess_chain_presence(const BackupChain *chain, bool *gone)
 	return status;
 }
 
+/*
+ * pg_basebackup backups without a file recovery needs (backup_label,
+ * global/pg_control, base/) cannot be restored: a FULL root breaks the
+ * chain, an incremental degrades it.  The first structure error of each
+ * such backup goes to bad[] (indexed like chain->members).
+ */
+typedef struct
+{
+	char error[128];
+} StructureError;
+
+static ChainStatus
+assess_chain_structure(const BackupChain *chain, StructureError *bad)
+{
+	ChainStatus status = CHAIN_STATUS_OK;
+
+	for (int i = 0; i < chain->count; i++)
+	{
+		BackupInfo *b = chain->members[i];
+
+		if (b->tool != BACKUP_TOOL_PG_BASEBACKUP ||
+			!backup_status_is_usable(b->status) || !is_directory(b->backup_path))
+			continue;
+
+		ValidationResult *r = pg_basebackup_validate_structure(b);
+		if (r == NULL)
+			continue;
+		if (r->error_count > 0)
+		{
+			snprintf(bad[i].error, sizeof(bad[i].error), "%s", r->errors[0]);
+			if (b == chain->root)
+				status = CHAIN_STATUS_BROKEN;
+			else if (status == CHAIN_STATUS_OK)
+				status = CHAIN_STATUS_DEGRADED;
+		}
+		free_validation_result(r);
+	}
+	return status;
+}
+
 static ChainStatus
 print_chain_audit(const BackupChain *chain, int chain_num, const WalArchiveGroup *group)
 {
@@ -584,10 +624,17 @@ print_chain_audit(const BackupChain *chain, int chain_num, const WalArchiveGroup
 	ChainStatus presence_status = gone != NULL
 		? assess_chain_presence(chain, gone) : CHAIN_STATUS_OK;
 
+	StructureError *bad = calloc(chain->count > 0 ? chain->count : 1,
+								 sizeof(StructureError));
+	ChainStatus structure_status = bad != NULL
+		? assess_chain_structure(chain, bad) : CHAIN_STATUS_OK;
+
 	if (archive_status > status)
 		status = archive_status;
 	if (presence_status > status)
 		status = presence_status;
+	if (structure_status > status)
+		status = structure_status;
 	if (own_wal_status > status)
 		status = own_wal_status;
 
@@ -629,6 +676,13 @@ print_chain_audit(const BackupChain *chain, int chain_num, const WalArchiveGroup
 					   chain->members[i]->backup_id);
 		}
 		free(gone);
+		for (int i = 0; bad != NULL && i < chain->count; i++)
+		{
+			if (bad[i].error[0] != '\0')
+				printf("                           %s: %s, cannot be restored\n",
+					   chain->members[i]->backup_id, bad[i].error);
+		}
+		free(bad);
 		for (int i = 0; own_missing != NULL && i < chain->count; i++)
 		{
 			if (own_missing[i].count == 0)

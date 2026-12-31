@@ -98,7 +98,7 @@ has_tar_file(const char *backup_path, const char *prefix)
  * Plain format ERROR conditions:
  *   base/               — data directory
  *   global/pg_control   — needed for recovery
- *   backup_label or backup_manifest — at least one must exist
+ *   backup_label        — start of recovery; pg_combinebackup writes it too
  *
  * Plain format WARNING conditions:
  *   pg_wal/             — missing for stream backups (wal_stream=true)
@@ -150,16 +150,10 @@ pg_basebackup_validate_structure(BackupInfo *backup)
 		if (!file_exists(path))
 			add_error(result, "Missing global/pg_control");
 
-		/* backup_label or backup_manifest must exist */
-		{
-			char label[PATH_MAX], manifest[PATH_MAX];
-			path_join(label,    sizeof(label),    backup->backup_path, "backup_label");
-			path_join(manifest, sizeof(manifest), backup->backup_path, "backup_manifest");
-			if (!file_exists(label) && !file_exists(manifest))
-				add_error(result,
-						  "Missing backup_label and backup_manifest "
-						  "(at least one is required)");
-		}
+		/* Without backup_label recovery starts from the wrong checkpoint */
+		path_join(path, sizeof(path), backup->backup_path, "backup_label");
+		if (!file_exists(path))
+			add_error(result, "Missing backup_label");
 
 		/* PG_VERSION — always present in a valid plain backup */
 		path_join(path, sizeof(path), backup->backup_path, "PG_VERSION");

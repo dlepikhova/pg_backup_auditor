@@ -137,3 +137,30 @@ def test_no_manifest_checksums_not_checked(auditor, basebackup_dir):
 
     assert "File checksums not checked: no backup_manifest" in r.stdout, r.stdout
     assert "Backup validation: passed" not in r.stdout
+
+
+def test_no_backup_label_cannot_be_restored(auditor, basebackup_dir):
+    # Without backup_label recovery starts from the wrong checkpoint
+    root = basebackup_dir("full", "0/2000028", "0/2000100")
+    (root / "full" / "backup_label").unlink()
+
+    listed = auditor("list", "-B", root)
+    checked = auditor("check", "-B", root)
+    audited = auditor("audit", "-B", root)
+
+    assert "full " in listed.stdout and "N/A" in listed.stdout, listed.stdout
+    assert "[ERROR] Missing backup_label" in checked.stdout, checked.stdout
+    assert "Result: FAILED" in checked.stdout, checked.stdout
+    assert "[BROKEN]" in audited.stdout, audited.stdout
+    assert "full: Missing backup_label, cannot be restored" in audited.stdout, audited.stdout
+
+
+def test_no_pg_control_cannot_be_restored(auditor, basebackup_dir):
+    # Interrupted pg_basebackup --no-clean: pg_control is written last
+    root = basebackup_dir("full", "0/2000028", "0/2000100")
+    (root / "full" / "global" / "pg_control").unlink()
+
+    r = auditor("audit", "-B", root)
+
+    assert "[BROKEN]" in r.stdout, r.stdout
+    assert "20261001-100000: Missing global/pg_control, cannot be restored" in r.stdout, r.stdout
